@@ -151,6 +151,61 @@ type Provider struct {
 	// reply, for llama-server (sent as reasoning_budget_tokens); 0 leaves
 	// it to the server.
 	ReasoningBudgetTokens int `json:"reasoning_budget_tokens,omitempty"`
+	// Models keeps the context size and auto-compaction of the provider's
+	// other models, by model ID, for /model to bring back: ContextWindow
+	// and AutoCompactTokens above are Model's own (SPEC §11.1).
+	Models map[string]ModelSettings `json:"models,omitempty"`
+}
+
+// ModelSettings are what a provider keeps for each of its models.
+type ModelSettings struct {
+	ContextWindow     int  `json:"context_window,omitempty"`
+	AutoCompactTokens *int `json:"auto_compact_tokens,omitempty"`
+}
+
+// SwitchModel makes model the provider's model: the context size and
+// auto-compaction of the model it had go into Models, and model's own, if
+// kept there, come out. context is model's context size where the server
+// reported it; it is used when nothing was kept for the model, which keeps
+// the auto-compaction there was. The provider is changed in place: call it
+// on a copy.
+func (p *Provider) SwitchModel(model string, context int) {
+	if model == p.Model {
+		return
+	}
+	models := maps.Clone(p.Models)
+	if p.Model != "" && (p.ContextWindow > 0 || p.AutoCompactTokens != nil) {
+		if models == nil {
+			models = map[string]ModelSettings{}
+		}
+		models[p.Model] = ModelSettings{ContextWindow: p.ContextWindow, AutoCompactTokens: p.AutoCompactTokens}
+	}
+	kept, ok := models[model]
+	delete(models, model)
+	if len(models) == 0 {
+		models = nil
+	}
+	p.Models, p.Model = models, model
+	// A model with nothing kept takes the size the server reported, and
+	// the auto-compaction there was: off stays off.
+	switch {
+	case ok:
+		p.ContextWindow, p.AutoCompactTokens = kept.ContextWindow, kept.AutoCompactTokens
+	case context > 0:
+		p.ContextWindow = context
+	}
+	if p.ContextWindow > 0 && p.MaxOutputTokens >= p.ContextWindow {
+		p.MaxOutputTokens = 0 // the model's own limit, which the API says
+	}
+}
+
+// KeptContext is the context size kept for one of the provider's models:
+// Model's own, or the one in Models; 0 when none is.
+func (p *Provider) KeptContext(model string) int {
+	if model == p.Model {
+		return p.ContextWindow
+	}
+	return p.Models[model].ContextWindow
 }
 
 // ProviderOptions tune requests to one provider.

@@ -66,6 +66,9 @@ type effortSlider struct {
 	now     int    // the stop in effect when the slider opened, or -1
 	nowName string // the effort in effect when the slider opened
 	msg     string // shown instead of the stop's description until the knob moves
+	// bare drops the sparkles and the keys, for a slider that shares a
+	// panel with another (/context); blur marks the one without the keys.
+	bare, blur bool
 }
 
 func newEffortSlider(levels []effort.Level, current effort.Level) *effortSlider {
@@ -366,6 +369,13 @@ func (s *effortSlider) rows(t Terminal, frame, cols int) [][]span {
 		heading = "Reasoning effort"
 	}
 	title := []span{plain(indent), styled(clip(heading, room), look{bold: true})}
+	if s.bare {
+		mark, l := "› ", look{bold: true, fg: rgbInk(mint)}
+		if s.blur {
+			mark, l = "  ", look{fg: inkGray}
+		}
+		title = []span{styled(mark+clip(heading, room), l)}
+	}
 	if now := "   now " + s.nowName; len(heading)+len(now) <= room {
 		title = append(title, grayed(now))
 	}
@@ -376,6 +386,9 @@ func (s *effortSlider) rows(t Terminal, frame, cols int) [][]span {
 	}
 	if s.msg != "" {
 		desc = []span{plain(indent), inked(clip(s.msg, room), inkYellow)}
+	}
+	if s.bare {
+		return [][]span{title, row(bar), row(labels), desc}
 	}
 	hints := "← → choose · Enter save · s this session only · Esc cancel"
 	if utf8.RuneCountInString(hints) > room {

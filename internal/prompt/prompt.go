@@ -6,6 +6,7 @@ import (
 	_ "embed"
 	"fmt"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -240,6 +241,28 @@ func CompressionThought(thought string) string {
 // CompressionRetry asks again for a summary that didn't come, without the
 // drafting that filled the reply.
 func CompressionRetry() string { return strings.TrimSpace(compressionRetryText) }
+
+//go:embed compression_part.md
+var compressionPartText string
+
+// CompressionPart is one part of a conversation too long to summarize in
+// one request, as a transcript, with the summary of the parts before it.
+func CompressionPart(part, total int, earlier, transcript string) string {
+	if earlier != "" {
+		earlier = "\n\nThe summary of the parts before it:\n\n" + strings.TrimSpace(earlier)
+	}
+	return strings.NewReplacer("{part}", strconv.Itoa(part), "{total}", strconv.Itoa(total),
+		"{earlier}", earlier, "{transcript}", transcript).Replace(strings.TrimSpace(compressionPartText))
+}
+
+//go:embed compression_trimmed.md
+var compressionTrimmedText string
+
+// CompressionTrimmed marks where tool output was left out of a
+// conversation compacted without a summary.
+func CompressionTrimmed(chars int) string {
+	return strings.ReplaceAll(strings.TrimSpace(compressionTrimmedText), "{chars}", strconv.Itoa(chars))
+}
 
 // The /goal prompts: the message that starts work on a goal, the one that
 // continues it when a check finds it not yet met, and the check itself.

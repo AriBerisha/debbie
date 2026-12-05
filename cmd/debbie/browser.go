@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"runtime"
 	"strings"
 
 	"debbie/internal/app"
@@ -65,6 +66,15 @@ func browserCommand(args []string, stdout, stderr io.Writer) int {
 		if got.Former != "" {
 			loaded = "Chrome replaces the copy loaded from\n       " + got.Former + "\n     with it: the same extension, renamed."
 		}
+		load := "  3. Click \"Load unpacked\" and choose the folder\n       " + got.Extension + "\n"
+		if runtime.GOOS == "darwin" {
+			// The folder picker has no address bar, and Finder hides ~/Library.
+			load = "  3. Click \"Load unpacked\". In the folder picker, press Command-Shift-G\n" +
+				"     (Go to Folder), paste this path, press Return and click Select:\n" +
+				"       " + got.Extension + "\n" +
+				"     Or drag the folder onto the extensions page; this shows it in Finder:\n" +
+				"       open -R '" + strings.ReplaceAll(got.Extension, "'", `'\''`) + "'\n"
+		}
 		fmt.Fprintf(stdout, "Installed the %s browser extension.\n"+
 			"  extension   %s\n"+
 			"  host        %s\n"+
@@ -72,15 +82,14 @@ func browserCommand(args []string, stdout, stderr io.Writer) int {
 			"To load it in Chrome:\n"+
 			"  1. Open chrome://extensions\n"+
 			"  2. Turn on Developer mode (top right)\n"+
-			"  3. Click \"Load unpacked\" and choose the folder\n"+
-			"       %s\n"+
+			"%s"+
 			"     %s\n"+
 			"  4. Check that its ID is %s\n\n"+
 			"It opens https pages on: %s. Its options page (Details, then Extension\n"+
 			"options) adds and removes sites. In a session, /web safe turns web access on;\n"+
 			"/web browser then shows whether Chrome is connected. In a session, /web browser install does\n"+
 			"all this step by step and says when Chrome connects.\n",
-			app.Name, got.Extension, in.HostExe(), in.Where, got.Extension, loaded, got.ID, strings.Join(got.Sites, ", "))
+			app.Name, got.Extension, in.HostExe(), in.Where, load, loaded, got.ID, strings.Join(got.Sites, ", "))
 		return exitOK
 	case "uninstall":
 		if len(args) > 1 {

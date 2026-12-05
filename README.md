@@ -46,10 +46,16 @@ commands:
 | `/mode` | plan, default, editor, auto or yolo: how much runs without asking |
 | `/effort` | how hard the model reasons; `/effort budget` caps its thinking per reply, for llama-server |
 | `/compact` | summarize the conversation to free context; `/compact auto` sets when it happens by itself |
+| `/context` | the model's context size, what the server says it takes, and when to compact, saved per model |
 | `/resume` | go back to an earlier conversation in this folder (`debbie -c` resumes the latest); `/resume rename` names this one |
 | `/cost` | what the session cost, per model; set your own prices per million tokens |
 | `/web` | web access for the agent: off (the default), safe or yolo; `/web browser` for Chrome's connection |
 | `/help` | the rest; `/help tools` lists the tools |
+
+In the input box, Ctrl+Z and Ctrl+Y undo and redo, Ctrl+R searches the messages you sent
+before, Ctrl+F finds text in the conversation, and Ctrl+↑ ↓ jump between your messages.
+`/provider edit <name>` changes one setting of a provider at a time; the rest stay as they
+are.
 
 ## Agents
 
@@ -85,7 +91,11 @@ a companion Chrome extension, search and browse in your own Chrome: only on the 
 allow (when the agent needs another, a window in Chrome asks you whether to allow it), in a
 tab of its own, never typing into password or payment fields, and asking before anything
 that buys, posts, signs in or deletes. The extension ships inside the binary, makes no
-network requests of its own and never updates itself. `debbie browser install` sets it up.
+network requests of its own and never updates itself. `debbie browser install` sets it up;
+in a session, `/web browser install` walks you through loading it in Chrome. On macOS the
+extension's folder is under `~/Library/Application Support/debbie`, which Finder hides: in
+Chrome's folder picker, press Command-Shift-G and paste the path, or drag the folder, which
+the setup can show in Finder, onto the extensions page.
 
 ## Privacy
 

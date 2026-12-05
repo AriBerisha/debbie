@@ -73,6 +73,9 @@ type Session struct {
 	interjections []string // the user's messages for the turn under way; guarded by mu
 
 	compactAt, compactWindow int // when a turn under way compacts; guarded by mu
+	// tokenRatio is how many characters make a token, as the provider
+	// counts them (observe); 0 until it has. Guarded by mu.
+	tokenRatio float64
 
 	vision    func() bool   // whether the model sees images; nil says yes
 	agentNote func() string // says what agents run on; nil for no note
@@ -724,6 +727,7 @@ func (t *turn) reply(ctx context.Context) (reply, error) {
 		}
 		if r.usage != nil {
 			r.carried = carried(p, r)
+			s.observe(requestChars(req, keepsReasoning(p)), r.usage.Input)
 		}
 	}
 	for {

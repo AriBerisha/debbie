@@ -32,6 +32,7 @@ var commandList = []command{
 	{name: "/clear", about: "start a new conversation"},
 	{name: "/compact", args: "[focus | auto <tokens|on|off>]", about: "summarize the conversation to free context, or set when it happens by itself",
 		subs: []subcommand{{"auto", "when the conversation is compacted by itself: a slider, tokens, on or off", true}}},
+	{name: "/context", args: "[size [compact-at]]", about: "the model's context size, what the server says it takes, and when to compact: two sliders, saved per model"},
 	{name: "/cost", args: "[model [in out]]", about: "what this session cost, by model; set a model's prices in USD per million tokens"},
 	{name: "/effort", args: "[level | budget <tokens|auto>]", about: "how hard the model reasons: a slider, a level, or a cap on its thinking (llama-server)",
 		subs: []subcommand{{"budget", "cap how long the model thinks per reply (llama-server): 16k, or auto", true}}},
@@ -83,6 +84,7 @@ type commandUI interface {
 	effort(arg string)
 	compact(focus string)
 	compactAuto(arg string)
+	contextSize(arg string)
 	goal(arg string)
 	btw(arg string)
 	mcp(arg string)
@@ -140,6 +142,8 @@ func runCommand(u commandUI, cmd string) {
 			return
 		}
 		u.compact(arg)
+	case "/context":
+		u.contextSize(arg)
 	case "/goal":
 		u.goal(arg)
 	case "/btw":
@@ -422,8 +426,9 @@ func (l *lineCommands) compactAuto(arg string) {
 		l.warn(msg)
 	}
 }
-func (l *lineCommands) goal(arg string) { l.quitting = l.c.goalCommand(arg) }
-func (l *lineCommands) btw(arg string)  { l.c.btwCommand(arg) }
+func (l *lineCommands) contextSize(arg string) { l.quitting = l.c.contextCommand(arg) }
+func (l *lineCommands) goal(arg string)        { l.quitting = l.c.goalCommand(arg) }
+func (l *lineCommands) btw(arg string)         { l.c.btwCommand(arg) }
 func (l *lineCommands) mcp(arg string) {
 	l.c.r.println(encodeSpans(l.c.mcpCommand(arg), l.c.term))
 }
@@ -492,6 +497,7 @@ func (s screenCommands) compact(focus string) {
 	s.f.compact(focus, s.f.sendQueued)
 }
 func (s screenCommands) compactAuto(arg string) { s.f.autoCompactCommand(arg) }
+func (s screenCommands) contextSize(arg string) { s.f.contextCommand(arg) }
 func (s screenCommands) goal(arg string)        { s.f.goalCommand(arg) }
 func (s screenCommands) btw(arg string)         { s.f.btwCommand(arg) }
 func (s screenCommands) mcp(arg string) {

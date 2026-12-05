@@ -298,6 +298,7 @@ type ModelInfo struct {
 	ID            string
 	Name          string // a display name, such as "Claude Opus 5.5"
 	ContextWindow int
+	Trained       int  // the context the model was trained for (llama-server's n_ctx_train); 0 when unknown
 	MaxOutput     int  // the most output tokens a reply may have
 	Vision        bool // it takes images
 	// Adaptive says it thinks with adaptive thinking (Anthropic), and

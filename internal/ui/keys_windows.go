@@ -9,7 +9,33 @@ import (
 	"unsafe"
 )
 
-var procReadConsoleInputW = kernel32.NewProc("ReadConsoleInputW")
+var (
+	procReadConsoleInputW  = kernel32.NewProc("ReadConsoleInputW")
+	procWriteConsoleInputW = kernel32.NewProc("WriteConsoleInputW")
+)
+
+// lineEnder returns what ends a console line read in flight as Enter would:
+// it types Enter, the key's press and release, into the console's input.
+// Cancelling the read (CancelIoEx) isn't enough: the console keeps reading
+// for it, and the next line typed is lost.
+func lineEnder(in *os.File) func() error {
+	return func() error {
+		var recs [2]inputRecord
+		for i := range recs {
+			recs[i].eventType = keyEventType
+			k := (*keyRecord)(unsafe.Pointer(&recs[i].data[0]))
+			k.keyDown = int32(1 - i)
+			k.repeatCount = 1
+			k.virtualKeyCode = 0x0d
+			k.unicodeChar = '\r'
+		}
+		var n uint32
+		if r, _, err := procWriteConsoleInputW.Call(in.Fd(), uintptr(unsafe.Pointer(&recs[0])), uintptr(len(recs)), uintptr(unsafe.Pointer(&n))); r == 0 {
+			return err
+		}
+		return nil
+	}
+}
 
 // inputRecord is an INPUT_RECORD: an event type and its record.
 type inputRecord struct {

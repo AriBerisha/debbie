@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"fmt"
+	"runtime"
 	"strings"
 	"time"
 
@@ -16,10 +17,20 @@ const chromeExtensionsPage = "chrome://extensions"
 
 // chromeStep is one step in Chrome: its title, how to take it, and what it
 // pastes ("page", "folder" or nothing), which the panel puts on the
-// clipboard when the step comes.
+// clipboard when the step comes. note, if any, is another way to take it.
 type chromeStep struct {
-	title, how, paste string
+	title, how, paste, note string
 }
+
+// onMac is whether the folder picker is macOS's, which has no address bar
+// to paste a path into; tests set it.
+var onMac = runtime.GOOS == "darwin"
+
+// macFolderNote is the other way to load the extension on macOS: the
+// folder, in ~/Library, which Finder hides, dragged onto the extensions
+// page, which loads it as Load unpacked does (Chrome's extensions page
+// takes a dropped folder in Developer mode).
+const macFolderNote = "Or drag the folder onto the extensions page: Show the folder in Finder opens a Finder window with it selected."
 
 // chromeSteps are the steps in Chrome, in the order the user takes them,
 // which is the order they paste things in: the page's address, then the
@@ -37,11 +48,25 @@ func chromeSteps(reload, pasting bool) []chromeStep {
 			how: "On the card of " + browser.ExtensionName() + ", click the reload button, the round arrow."}}
 	}
 	load := chromeStep{title: "Load the extension", paste: "folder", how: "Click Load unpacked and choose this folder:"}
-	if pasting {
+	switch {
+	case onMac && pasting:
+		load.how = "Click Load unpacked. In the folder picker, press Command-Shift-G (Go to Folder), paste the folder's path " +
+			"(now on your clipboard), press Return, and click Select:"
+		load.note = macFolderNote
+	case onMac:
+		load.how = "Click Load unpacked. In the folder picker, press Command-Shift-G (Go to Folder), type this folder's path, " +
+			"press Return, and click Select:"
+	case pasting:
 		load.how = "Click Load unpacked, paste the folder's path (now on your clipboard) into the folder picker's " +
 			"address bar, and click Select Folder:"
 	}
 	return []chromeStep{open, {title: "Turn on Developer mode", how: "Its switch is at the top right of the extensions page."}, load}
+}
+
+// macDragHint is macFolderNote where there is no option to choose: the
+// command that shows the folder in Finder.
+func macDragHint(dir string) string {
+	return "Or drag the folder onto the extensions page; open -R " + shellQuote(dir) + " shows it in Finder."
 }
 
 // reloadHint is for a user who loaded the extension before.
@@ -146,6 +171,29 @@ func (p *browserPanel) copy(f *fullscreen, which string) {
 	p.copied, p.noClip = "Copied "+what+" to "+via, false
 }
 
+// showInFinder is the option that shows the extension's folder in Finder.
+const showInFinder = "Show the folder in Finder"
+
+// reveal shows the extension's folder in Finder, selected, to drag onto
+// the extensions page, and notes it.
+func (p *browserPanel) reveal(f *fullscreen) {
+	show := f.revealer
+	if show == nil {
+		show = func(dir string) error {
+			var env []string
+			if f.opts.ChildEnv != nil {
+				env = f.opts.ChildEnv()
+			}
+			return revealFolder(dir, env)
+		}
+	}
+	if err := show(p.got.Extension); err != nil {
+		p.copied = "Couldn't show the folder in Finder: " + err.Error()
+		return
+	}
+	p.copied = "Showed the folder in Finder: drag it onto the extensions page."
+}
+
 func (p *browserPanel) options(f *fullscreen) []string {
 	if p.connected(f) {
 		return []string{"Done"}
@@ -163,6 +211,9 @@ func (p *browserPanel) options(f *fullscreen) []string {
 		options = append(options, "Copy "+chromeExtensionsPage+" again")
 	case "folder":
 		options = append(options, "Copy the folder's path again")
+		if onMac {
+			options = append(options, showInFinder)
+		}
 	}
 	if p.step > 0 {
 		options = append(options, "Back")
@@ -235,6 +286,9 @@ func (p *browserPanel) rows(f *fullscreen, width int) [][]span {
 					now = append(now, wrap([]span{plain(p.got.Extension)}, width, []span{plain("       ")}, []span{plain("       ")})...)
 				}
 				add(10, now...)
+				if s.note != "" {
+					add(4, wrap([]span{grayed(s.note)}, width, indent, indent)...)
+				}
 			default:
 				add(7, wrap([]span{grayed(fmt.Sprintf("   %d. %s", i+1, s.title))}, width, nil, indent)...)
 			}
@@ -326,6 +380,8 @@ func (p *browserPanel) choose(f *fullscreen, i int) bool {
 	case strings.HasPrefix(o, "Copy "):
 		p.copy(f, p.steps(f)[p.step].paste)
 		p.sel = 0
+	case o == showInFinder:
+		p.reveal(f)
 	default:
 		return true
 	}
@@ -390,6 +446,9 @@ func (c *chat) browserInstall() {
 		c.r.println("     " + s.how)
 		if s.paste == "folder" {
 			c.r.println("       " + got.Extension)
+			if onMac {
+				c.r.println("     " + macDragHint(got.Extension))
+			}
 		}
 	}
 	if got.Former != "" {

@@ -24,6 +24,9 @@ type Conn struct {
 	// AutoCompact is the context size at which the conversation is
 	// compacted (Manager.AutoCompactFor); the program fills it in.
 	AutoCompact int
+	// Reported is the context size the server reported for the model the
+	// last SetModel switched to; 0 when it said none.
+	Reported int
 }
 
 // Connect prepares a provider for a session: it reads the API key, builds
@@ -118,13 +121,18 @@ func (c *Conn) SetModel(ctx context.Context, model string) (warning string, err 
 			return "", ctx.Err()
 		}
 		listed := false
+		c.Reported = 0
 		for _, m := range models {
 			if m.ID == model {
 				listed = true
-				if m.ContextWindow > 0 {
-					c.ContextWindow = m.ContextWindow
-				}
+				c.Reported = m.ContextWindow
 			}
+		}
+		// The size kept for the model, set with /context, comes first.
+		if kept := c.Provider.KeptContext(model); kept > 0 {
+			c.ContextWindow = kept
+		} else if c.Reported > 0 {
+			c.ContextWindow = c.Reported
 		}
 		if err == nil && len(models) > 0 && !listed {
 			warning = fmt.Sprintf("%s doesn't list the model %s; using it anyway", c.Name, model)
@@ -141,7 +149,12 @@ func (c *Conn) SetModel(ctx context.Context, model string) (warning string, err 
 		a.SetModel(model)
 		a.SetCapabilities(info)
 		old := c.Provider
+		kept := old.KeptContext(model)
 		fillClaude(&c.Provider, info, &old)
+		c.Reported = info.ContextWindow
+		if kept > 0 {
+			c.Provider.ContextWindow = kept
+		}
 		c.ContextWindow = c.Provider.ContextWindow
 		c.EffortLevels = a.EffortLevels()
 	default:

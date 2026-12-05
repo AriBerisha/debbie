@@ -86,8 +86,9 @@ func (c *chat) providerCommand(arg string) []said {
 		}
 	case "edit":
 		if err = needName(name, "edit"); err == nil {
-			if err = m.Edit(ctx, out, name); err == nil && name == active {
-				err = c.useProvider(ctx, name, out)
+			var changed bool
+			if changed, err = m.Edit(ctx, out, name); err == nil && changed && name == active {
+				err = c.useProvider(ctx, name, out) // with what changed
 			}
 		}
 	case "test":

@@ -80,22 +80,6 @@ func (m *Manager) Add(ctx context.Context, p Prompter) (string, error) {
 	return res.Name, nil
 }
 
-// Edit runs the wizard on an existing provider.
-func (m *Manager) Edit(ctx context.Context, p Prompter, name string) error {
-	if err := m.exists(name); err != nil {
-		return err
-	}
-	res, err := m.wizard(p).Run(ctx, name)
-	if err != nil {
-		return err
-	}
-	if err := m.put(res); err != nil {
-		return err
-	}
-	p.Say("Saved " + summary(res.Name, res.Provider, res.MakeDefault))
-	return nil
-}
-
 // put stores a wizard's result and saves the config, or changes nothing.
 func (m *Manager) put(res *Result) error {
 	return m.change(func(cfg *config.Config) {
@@ -334,22 +318,87 @@ func (m *Manager) SetEffort(name string, l effort.Level) error {
 
 // SetModel saves the model a provider's requests ask for, as /model
 // switched the connection to it: for Claude also what the models API said
-// the model supports; for an OpenAI-compatible server a stored context
-// size follows the model when the server reported the new one's.
+// the model supports. Context size and auto-compaction are kept per model
+// (config.Provider.SwitchModel): the model switched from keeps its own,
+// and one switched back to gets its own back; a model with none kept takes
+// the size the server reported. The connection then has them too.
 func (m *Manager) SetModel(name string, c *Conn) error {
 	if err := m.exists(name); err != nil {
 		return err
 	}
-	return m.change(func(cfg *config.Config) {
+	err := m.change(func(cfg *config.Config) {
 		p := *cfg.Providers[name] // a copy: the old config stays as it was until the save succeeds
-		p.Model = c.Provider.Model
+		p.SwitchModel(c.Provider.Model, c.Reported)
 		if p.Adapter == config.AdapterAnthropic {
-			p.ContextWindow, p.MaxOutputTokens, p.Vision = c.Provider.ContextWindow, c.Provider.MaxOutputTokens, c.Provider.Vision
-		} else if p.ContextWindow != 0 && c.ContextWindow != 0 {
-			p.ContextWindow = c.ContextWindow
+			p.MaxOutputTokens, p.Vision = c.Provider.MaxOutputTokens, c.Provider.Vision
+			if p.ContextWindow > 0 && p.MaxOutputTokens >= p.ContextWindow {
+				p.MaxOutputTokens = 0
+			}
 		}
 		cfg.Providers[name] = &p
 	})
+	if err != nil {
+		return err
+	}
+	saved := m.Config.Providers[name]
+	c.Provider.Models, c.Provider.AutoCompactTokens = saved.Models, saved.AutoCompactTokens
+	if saved.ContextWindow > 0 {
+		c.Provider.ContextWindow, c.ContextWindow = saved.ContextWindow, saved.ContextWindow
+	}
+	c.AutoCompact = m.AutoCompactFor(name)
+	return nil
+}
+
+// SetContext saves the context size of one of a provider's models, and
+// when a conversation with it is compacted by itself (nil leaves that as
+// it is): for the provider's own model in context_window and
+// auto_compact_tokens, for another in its models entry (SPEC §11.1).
+func (m *Manager) SetContext(name, model string, contextWindow int, autoCompact *int) error {
+	if err := m.exists(name); err != nil {
+		return err
+	}
+	if contextWindow < MinContextWindow {
+		return fmt.Errorf("a context size is at least %d tokens", MinContextWindow)
+	}
+	return m.change(func(cfg *config.Config) {
+		p := *cfg.Providers[name]
+		var auto *int
+		if autoCompact != nil {
+			n := *autoCompact
+			auto = &n
+		}
+		if model == p.Model || model == "" {
+			p.ContextWindow = contextWindow
+			if p.MaxOutputTokens >= contextWindow {
+				p.MaxOutputTokens = 0 // the model's own limit
+			}
+			if auto != nil {
+				p.AutoCompactTokens = auto
+			}
+		} else {
+			p.Models = maps.Clone(p.Models)
+			if p.Models == nil {
+				p.Models = map[string]config.ModelSettings{}
+			}
+			ms := p.Models[model]
+			ms.ContextWindow = contextWindow
+			if auto != nil {
+				ms.AutoCompactTokens = auto
+			}
+			p.Models[model] = ms
+		}
+		cfg.Providers[name] = &p
+	})
+}
+
+// MinContextWindow is the smallest context size a model may be given.
+const MinContextWindow = 1024
+
+// ParseContext reads a context size as the user writes it: 131072, 128k,
+// 1m. Sizes in k count thousands as written, so 128k is 128,000.
+func ParseContext(s string) (int, bool) {
+	n, ok := parseCount(s)
+	return n, ok && n >= MinContextWindow
 }
 
 // Remove deletes a provider after asking. When it was the default, the

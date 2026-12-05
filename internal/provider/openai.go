@@ -162,6 +162,10 @@ func (o *OpenAI) SetEffortLevels(levels []effort.Level) {
 	o.effortLevels = levels
 }
 
+// EffortLevels are the reasoning-effort levels the server says the model's
+// chat template renders, weakest first; nil when it hasn't said.
+func (o *OpenAI) EffortLevels() []effort.Level { return o.levels() }
+
 func (o *OpenAI) levels() []effort.Level {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -552,7 +556,8 @@ func (o *OpenAI) Models(ctx context.Context) ([]ModelInfo, error) {
 			ID          string `json:"id"`
 			MaxModelLen int    `json:"max_model_len"` // vLLM
 			Meta        struct {
-				NCtx int `json:"n_ctx"` // llama-server
+				NCtx      int `json:"n_ctx"`       // llama-server
+				NCtxTrain int `json:"n_ctx_train"` // what the model was trained for
 			} `json:"meta"`
 		} `json:"data"`
 	}
@@ -561,7 +566,7 @@ func (o *OpenAI) Models(ctx context.Context) ([]ModelInfo, error) {
 	}
 	models := make([]ModelInfo, 0, len(body.Data))
 	for _, m := range body.Data {
-		models = append(models, ModelInfo{ID: m.ID, ContextWindow: max(m.MaxModelLen, m.Meta.NCtx)})
+		models = append(models, ModelInfo{ID: m.ID, ContextWindow: max(m.MaxModelLen, m.Meta.NCtx), Trained: m.Meta.NCtxTrain})
 	}
 	return models, nil
 }
@@ -578,6 +583,9 @@ type ServerInfo struct {
 	// conversation to find out (supports_preserve_reasoning, common/jinja/
 	// caps.cpp).
 	PreservesReasoning bool
+	// Slots is how many requests the server serves at once (total_slots,
+	// its --parallel); 0 when unknown.
+	Slots int
 }
 
 // ServerInfo reads llama-server's GET /props, at the root of the server
@@ -664,6 +672,7 @@ func (o *OpenAI) props(ctx context.Context, path string) (ServerInfo, string, er
 	}
 	var body struct {
 		Role                      string `json:"role"`
+		TotalSlots                int    `json:"total_slots"`
 		DefaultGenerationSettings struct {
 			NCtx int `json:"n_ctx"`
 		} `json:"default_generation_settings"`
@@ -679,6 +688,7 @@ func (o *OpenAI) props(ctx context.Context, path string) (ServerInfo, string, er
 		ContextWindow:      body.DefaultGenerationSettings.NCtx,
 		EffortLevels:       body.ChatTemplateCaps.ReasoningEffortLevels,
 		PreservesReasoning: body.ChatTemplateCaps.SupportsPreserveReasoning,
+		Slots:              body.TotalSlots,
 	}, body.Role, nil
 }
 

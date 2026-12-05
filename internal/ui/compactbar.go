@@ -15,20 +15,17 @@ import (
 // autoCompactStops lists the stops: never; then, sorted, shares of the
 // context window (or round amounts when it is unknown), the usual size
 // and the one in effect.
-func autoCompactStops(window, current, usual int) []effortStop {
+func autoCompactStops(window, current, usual, recommended int) []effortStop {
 	var tokens []int
 	add := func(n int) {
 		if n > 0 && !slices.Contains(tokens, n) {
 			tokens = append(tokens, n)
 		}
 	}
+	usual, recommended, current = roundTokens(usual), roundTokens(recommended), roundTokens(current)
 	if window > 0 {
 		for _, share := range []float64{0.25, 0.4, 0.5, 0.6, 0.7, 0.8, 0.85} {
-			n := int(float64(window) * share)
-			if n >= 10_000 {
-				n = n / 1000 * 1000 // round thousands, as the labels show them
-			}
-			add(n)
+			add(roundTokens(int(float64(window) * share)))
 		}
 	} else {
 		for _, n := range []int{50_000, 100_000, 150_000, 180_000, 250_000, 400_000, 600_000, 800_000} {
@@ -36,6 +33,7 @@ func autoCompactStops(window, current, usual int) []effortStop {
 		}
 	}
 	add(usual)
+	add(recommended)
 	add(current)
 	slices.Sort(tokens)
 	stops := []effortStop{{name: "never", about: "/compact compacts it when you ask"}}
@@ -44,7 +42,10 @@ func autoCompactStops(window, current, usual int) []effortStop {
 		if window > 0 {
 			about = append(about, fmt.Sprintf("%d%% of the %s context", (n*100+window/2)/window, kTokens(window)))
 		}
-		if n == usual {
+		if n == recommended {
+			about = append(about, "recommended")
+		}
+		if n == usual && n != recommended {
 			about = append(about, "the usual")
 		}
 		if n == current {
@@ -56,6 +57,15 @@ func autoCompactStops(window, current, usual int) []effortStop {
 		stops = append(stops, effortStop{name: kTokens(n), about: joinAbout(about), heat: heat, tokens: n})
 	}
 	return stops
+}
+
+// roundTokens rounds a size from 10k up to thousands, as the labels show
+// it, so two stops never read the same.
+func roundTokens(n int) int {
+	if n >= 10_000 {
+		return (n + 500) / 1000 * 1000
+	}
+	return n
 }
 
 func joinAbout(parts []string) string {
@@ -73,8 +83,12 @@ func joinAbout(parts []string) string {
 // is window (0 when unknown), with current the setting in effect.
 func newAutoCompactSlider(window, current int) *effortSlider {
 	usual := agent.AutoCompactAt(agent.DefaultAutoCompact, window)
-	current = agent.AutoCompactAt(current, window)
-	s := &effortSlider{title: "Auto-compaction", stops: autoCompactStops(window, current, usual), nowName: "off"}
+	current = roundTokens(agent.AutoCompactAt(current, window))
+	recommended := 0
+	if window > 0 {
+		recommended = agent.RecommendedAutoCompact(window)
+	}
+	s := &effortSlider{title: "Auto-compaction", stops: autoCompactStops(window, current, usual, recommended), nowName: "off"}
 	for i, st := range s.stops {
 		if st.tokens == current && current > 0 {
 			s.now, s.nowName = i, "at "+st.name+" tokens"

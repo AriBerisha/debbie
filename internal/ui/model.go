@@ -68,6 +68,8 @@ func savedModelNote(opts *ChatOptions, conn *setup.Conn) (text string, k ink) {
 	if err := opts.Providers.SetModel(opts.Status.Provider, conn); err != nil {
 		return ", for this session; not saved: " + err.Error(), inkYellow
 	}
+	// Each model keeps its own context size and auto-compaction.
+	opts.Status.ContextWindow, opts.AutoCompact = conn.ContextWindow, conn.AutoCompact
 	return ", saved for " + opts.Status.Provider, inkGray
 }
 
@@ -148,8 +150,8 @@ func (f *fullscreen) switchModel(model string) {
 				}
 				f.opts.Status.Model, f.opts.Status.ContextWindow, f.opts.EffortLevels = conn.Provider.Model, conn.ContextWindow, conn.EffortLevels
 				f.lastUsage = nil
-				f.refreshBanner()
 				note, k := savedModelNote(&f.opts, conn)
+				f.refreshBanner()
 				f.tr.add(&noteBlock{spans: []span{plain("Now using " + conn.Provider.Model), inked(note, k)}})
 				f.scroll = 0
 			}

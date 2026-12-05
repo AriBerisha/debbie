@@ -10,6 +10,11 @@ import (
 	"unsafe"
 )
 
+// lineEnder is nil here: a program can't type into its terminal. A line
+// read left in flight ends when openKeyboard turns line editing off, since
+// a read then returns within a tenth of a second.
+func lineEnder(*os.File) func() error { return nil }
+
 type unixInput struct {
 	fd     int
 	old    syscall.Termios // the terminal's settings before

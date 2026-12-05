@@ -54,6 +54,9 @@ type ChatOptions struct {
 	// can't switch models.
 	Models   func(ctx context.Context) ([]provider.ModelInfo, error)
 	SetModel func(ctx context.Context, model string) (conn *setup.Conn, warning string, err error)
+	// ServerContext asks the provider in use how much context its model
+	// has, for /context; nil when it can't be asked.
+	ServerContext func(ctx context.Context) (setup.ContextReport, error)
 	// Notices and Warnings are shown under the banner, which starts with a
 	// cleared screen. A notice starting with "✓ " reports something done;
 	// the check is drawn in a symbol the terminal's font has.
@@ -633,9 +636,29 @@ func (c *chat) compactCommand(focus string) {
 	case err != nil:
 		c.r.println(c.st.yellow("Compaction failed: " + err.Error()))
 	default:
-		c.r.println(c.st.gray(fmt.Sprintf("Conversation compacted · %d messages, about %s → %s tokens", res.Messages, kTokens(res.Before), kTokens(res.After))))
+		text, warn := compactedText(res)
+		if warn {
+			c.r.println(c.st.yellow(text))
+		} else {
+			c.r.println(c.st.gray(text))
+		}
 		c.lastUsage = contextEstimate(res.After)
 	}
+}
+
+// compactedText says what a compaction did, and whether to say it as a
+// warning: when the model gave no summary and the conversation was only
+// trimmed.
+func compactedText(res agent.CompactResult) (string, bool) {
+	size := fmt.Sprintf("about %s → %s tokens", kTokens(res.Before), kTokens(res.After))
+	if res.Trimmed != "" {
+		return "No summary (" + res.Trimmed + "), so the output of older tool calls was left out instead · " + size, true
+	}
+	text := fmt.Sprintf("Conversation compacted · %d messages, %s", res.Messages, size)
+	if res.Parts > 1 {
+		text += fmt.Sprintf(" · read in %d parts", res.Parts)
+	}
+	return text, false
 }
 
 // CompactStart shows that a compaction started while a turn runs.
@@ -651,7 +674,12 @@ func (c *chat) Compacted(res agent.CompactResult, err error) {
 		c.r.printAbove(c.st.yellow("Compaction failed: " + err.Error()))
 		return
 	}
-	c.r.printAbove(c.st.gray(fmt.Sprintf("Conversation compacted · %d messages, about %s → %s tokens", res.Messages, kTokens(res.Before), kTokens(res.After))))
+	text, warn := compactedText(res)
+	if warn {
+		c.r.printAbove(c.st.yellow(text))
+	} else {
+		c.r.printAbove(c.st.gray(text))
+	}
 }
 
 // ReplyAgain shows that a reply came to nothing and is asked for again. It
@@ -771,6 +799,10 @@ func (c *chat) Approve(ctx context.Context, run *agent.ToolRun) (agent.Approval,
 	for {
 		io.WriteString(c.out, c.st.yellow(question)+" "+choices+"\n"+c.st.yellow("? "))
 		c.out.Flush()
+		if ctx.Err() != nil { // over already: no read, as in readLine
+			c.r.println("")
+			return agent.Approval{}, ctx.Err()
+		}
 		select {
 		case <-ctx.Done():
 			c.input.interrupted()

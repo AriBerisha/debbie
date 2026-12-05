@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 )
 
 // OpenURL opens an https page in the user's browser, such as the one where
@@ -37,4 +38,24 @@ func OpenURL(page string, env []string) error {
 	}
 	go cmd.Wait()
 	return nil
+}
+
+// revealFolder shows a folder in macOS's Finder, selected, for the user to
+// drag somewhere: Finder shows it even inside ~/Library, which it hides
+// otherwise. env is as for OpenURL.
+func revealFolder(dir string, env []string) error {
+	if runtime.GOOS != "darwin" {
+		return errors.New("only macOS's Finder is asked to show a folder")
+	}
+	if !filepath.IsAbs(dir) {
+		return errors.New("not a full path: " + dir)
+	}
+	cmd := exec.Command("/usr/bin/open", "-R", dir)
+	cmd.Env = env
+	return cmd.Run()
+}
+
+// shellQuote quotes s for a POSIX shell, for a command the user copies.
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
 }

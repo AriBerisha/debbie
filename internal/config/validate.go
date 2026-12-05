@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/netip"
 	"net/url"
 	"path/filepath"
@@ -221,6 +222,21 @@ func (p *Provider) validate(v *validator, name string) {
 	}
 	if n := p.AutoCompactTokens; n != nil && *n != 0 && *n < MinAutoCompactTokens {
 		v.errorf(path+".auto_compact_tokens", "%d is too small: use 0 to turn auto-compaction off, or at least %d", *n, MinAutoCompactTokens)
+	}
+	for _, id := range slices.Sorted(maps.Keys(p.Models)) {
+		m, at := p.Models[id], path+".models."+id
+		switch {
+		case id == "":
+			v.errorf(path+".models", "a model's ID is empty")
+		case id == p.Model:
+			v.errorf(at, "is the provider's model: its settings go in context_window and auto_compact_tokens")
+		}
+		if m.ContextWindow < 0 {
+			v.errorf(at+".context_window", "must not be negative")
+		}
+		if n := m.AutoCompactTokens; n != nil && *n != 0 && *n < MinAutoCompactTokens {
+			v.errorf(at+".auto_compact_tokens", "%d is too small: use 0 to turn auto-compaction off, or at least %d", *n, MinAutoCompactTokens)
+		}
 	}
 
 	if p.APIKey != "" && p.APIKeyEnv != "" {

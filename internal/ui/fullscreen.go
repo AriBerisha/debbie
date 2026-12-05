@@ -78,9 +78,13 @@ type fullscreen struct {
 	// When a key last interrupted a turn, and which.
 	interrupted   time.Time
 	interruptedBy string
-	showThinking  bool  // ctrl+o: thinking and tool output unfolded
-	shown         frame // the last frame drawn
-	done          bool
+	showThinking  bool // ctrl+o: thinking and tool output unfolded
+	// jumpTo is a conversation row the next frame shows in the middle of
+	// the view (Ctrl+F), jumpTop one it shows at the top (Ctrl+↑ ↓); -1
+	// for none.
+	jumpTo, jumpTop int
+	shown           frame // the last frame drawn
+	done            bool
 
 	viewStart int       // the conversation row at the top of the view
 	conv      [][]span  // the conversation's rows at the last frame
@@ -93,6 +97,7 @@ type fullscreen struct {
 	suggCache suggestCache
 	copier    func(text string) (via string, err error) // tests replace the clipboard
 	paster    func() (string, error)                    // and what is read from it
+	revealer  func(dir string) error                    // and Finder, which shows a folder
 	// rightPaste is whether a right click pastes: in a console window of
 	// its own (consoleWindow). A terminal pastes by itself.
 	rightPaste bool
@@ -176,6 +181,8 @@ func newFullscreen(c *chat, kb keyboard, size func() (int, int)) *fullscreen {
 		size:       size,
 		completion: -1,
 		rightPaste: consoleWindow(),
+		jumpTo:     -1,
+		jumpTop:    -1,
 	}
 	f.tr.add(&bannerBlock{detail: f.bannerDetail(), dir: c.opts.Workspace})
 	for _, n := range c.opts.Notices {
@@ -315,10 +322,18 @@ func (f *fullscreen) animating() bool {
 	return f.opts.Web != nil && f.opts.Web.Mode() == config.WebYolo
 }
 
-// say adds a note to the conversation.
+// say adds a note to the conversation, in answer to the user: the view
+// goes to the end, where it is.
 func (f *fullscreen) say(text string, k ink) {
 	f.tr.add(note(text, k))
 	f.scroll = 0
+}
+
+// notice adds a note that comes by itself, such as a turn's end or an
+// agent's: a user scrolled back to read stays where they are, and the
+// "more below" bar says there is more.
+func (f *fullscreen) notice(text string, k ink) {
+	f.tr.add(note(text, k))
 }
 
 // flash shows a passing message in the status line.
@@ -427,6 +442,17 @@ func (f *fullscreen) draw() {
 		f.scroll += len(conv) - f.viewRows // stay on the rows being read
 	}
 	f.viewRows = len(conv)
+	fp, finding := f.panel.(*findPanel)
+	if finding && (fp.width != w || fp.convLen != len(conv)) {
+		fp.search(f, false) // the rows wrapped anew, or more came
+	}
+	switch {
+	case f.jumpTo >= 0:
+		f.scroll = len(conv) - min(len(conv), f.jumpTo+viewH/2+1)
+	case f.jumpTop >= 0:
+		f.scroll = len(conv) - min(len(conv), f.jumpTop+viewH)
+	}
+	f.jumpTo, f.jumpTop = -1, -1
 	f.scroll = max(0, min(f.scroll, len(conv)-viewH))
 	end := len(conv) - f.scroll
 	start := max(0, end-viewH)
@@ -435,6 +461,9 @@ func (f *fullscreen) draw() {
 	f.owners = f.owners[:0]
 	for i := start; i < end; i++ {
 		row := conv[i]
+		if finding {
+			row = fp.marks(i, row)
+		}
 		if from, to, ok := f.sel.columns(i, w); ok {
 			row = reverseCells(row, from, to)
 		}
@@ -892,6 +921,22 @@ func (f *fullscreen) key(p keyPress) {
 	switch {
 	case p.k == keyDown && p.mod == 0 && f.ed.empty() && f.ed.browse >= len(f.ed.history) && len(f.views) > 0:
 		f.stripFocus = 0 // into the strip of subagents
+	case p.ctrl('z'):
+		if !f.ed.undo() {
+			f.flash("nothing to undo")
+		}
+		f.completion = -1
+	case p.ctrl('y'), p.k == keyRune && p.r == 'z' && p.mod&modCtrl != 0 && p.mod&modShift != 0:
+		if !f.ed.redo() {
+			f.flash("nothing to redo")
+		}
+		f.completion = -1
+	case p.ctrl('r'):
+		f.openHistory()
+	case p.ctrl('f'):
+		f.openFind()
+	case (p.k == keyUp || p.k == keyDown) && p.mod&(modCtrl|modAlt) != 0 && p.mod&modShift == 0:
+		f.jumpMessage(map[bool]int{true: -1, false: 1}[p.k == keyUp])
 	case p.k == keyEsc:
 		if f.busy {
 			f.interrupt("esc")
@@ -950,6 +995,8 @@ func (f *fullscreen) edit(p keyPress) {
 		e.killWord()
 	case p.k == keyBackspace, p.ctrl('h'):
 		e.backspace()
+	case p.k == keyDelete && p.mod&(modCtrl|modAlt) != 0, p.k == keyRune && p.mod == modAlt && p.r == 'd':
+		e.killWordRight()
 	case p.k == keyDelete:
 		e.del()
 	case p.k == keyLeft && p.mod&(modCtrl|modAlt) != 0, p.k == keyRune && p.mod == modAlt && p.r == 'b':
@@ -958,7 +1005,7 @@ func (f *fullscreen) edit(p keyPress) {
 		move(e.wordRight)
 	case p.k == keyLeft, p.ctrl('b'):
 		move(e.left)
-	case p.k == keyRight, p.ctrl('f'):
+	case p.k == keyRight:
 		move(e.right)
 	case p.k == keyHome, p.ctrl('a'):
 		move(e.home)
@@ -1392,24 +1439,24 @@ func (f *fullscreen) finish(res agent.Result, err error) {
 		if f.interruptedBy != "" {
 			text = "Interrupted by " + f.interruptedBy + "."
 		}
-		f.say(text, inkYellow)
+		f.notice(text, inkYellow)
 	case err != nil:
-		f.say("error: "+errorText(err), inkRed)
+		f.notice("error: "+errorText(err), inkRed)
 	case res.Stopped != "":
-		f.say("Stopped: "+res.Stopped+".", inkYellow)
+		f.notice("Stopped: "+res.Stopped+".", inkYellow)
 	case res.StopReason == provider.StopMaxTokens:
-		f.say("Stopped: the reply reached the output token limit.", inkYellow)
+		f.notice("Stopped: the reply reached the output token limit.", inkYellow)
 	case res.StopReason == provider.StopRefusal:
-		f.say(refusalText(res.StopDetail), inkYellow)
+		f.notice(refusalText(res.StopDetail), inkYellow)
 	}
 	if w := f.unsavedWarning(); w != "" {
-		f.say("warning: "+w, inkYellow)
+		f.notice("warning: "+w, inkYellow)
 	}
 	f.lastUsage = append(f.usage(res), f.costPart()...)
 	next := func() { f.goalStep(err, res.Stopped) }
 	if used := contextUsed(res); used > 0 && err == nil {
 		if at := f.autoCompactAt(); at > 0 && used >= at {
-			f.say(fmt.Sprintf("The conversation reached %s tokens of context; compacting it to make room (/compact auto).", kTokens(used)), inkGray)
+			f.notice(fmt.Sprintf("The conversation reached %s tokens of context; compacting it to make room (/compact auto).", kTokens(used)), inkGray)
 			f.compact("", next)
 			return
 		}
@@ -1438,14 +1485,14 @@ func (f *fullscreen) sendQueued() {
 // starts a turn, unless one runs, which gets the report by itself.
 func (f *fullscreen) BackgroundDone(description string) {
 	f.post(func() {
-		f.say("Agent finished: "+description, inkGray)
+		f.notice("Agent finished: "+description, inkGray)
 		f.sendQueued()
 	})
 }
 
 // ReplyAgain shows that a reply came to nothing and is asked for again.
 func (f *fullscreen) ReplyAgain(why string, attempt, of int) {
-	f.post(func() { f.say(replyAgainText(why, attempt, of), inkGray) })
+	f.post(func() { f.notice(replyAgainText(why, attempt, of), inkGray) })
 }
 
 // CompactStart shows that a compaction started while a turn runs.
@@ -1461,12 +1508,22 @@ func (f *fullscreen) Compacted(res agent.CompactResult, err error) {
 		case errors.Is(err, context.Canceled):
 			return
 		case err != nil:
-			f.say("Compaction failed: "+err.Error(), inkYellow)
+			f.notice("Compaction failed: "+err.Error(), inkYellow)
 			return
 		}
-		f.tr.add(&dividerBlock{text: fmt.Sprintf("Conversation compacted · %d messages, about %s → %s tokens",
-			res.Messages, kTokens(res.Before), kTokens(res.After))})
+		f.showCompacted(res)
 	})
+}
+
+// showCompacted shows what a compaction did: a divider for a summary, a
+// warning for a conversation only trimmed.
+func (f *fullscreen) showCompacted(res agent.CompactResult) {
+	text, warn := compactedText(res)
+	if warn {
+		f.notice(text, inkYellow)
+		return
+	}
+	f.tr.add(&dividerBlock{text: text})
 }
 
 // autoCompactAt is the context size at which the conversation is compacted.
@@ -1500,8 +1557,7 @@ func (f *fullscreen) compact(focus string, next func()) {
 			case err != nil:
 				f.say("Compaction failed: "+err.Error(), inkYellow)
 			default:
-				f.tr.add(&dividerBlock{text: fmt.Sprintf("Conversation compacted · %d messages, about %s → %s tokens",
-					res.Messages, kTokens(res.Before), kTokens(res.After))})
+				f.showCompacted(res)
 				f.lastUsage = contextEstimate(res.After)
 				f.scroll = 0
 			}
@@ -1708,8 +1764,10 @@ func (f *fullscreen) help() {
 
 // helpKeys are the keys /help lists after the commands.
 var helpKeys = []string{
-	"Enter sends · alt+enter, ctrl+j or \\ at the end adds a line · ↑↓ history · esc interrupts",
-	"PgUp/PgDn and the wheel scroll · ctrl+o shows thinking and output · ctrl+l redraws · ctrl+c clears, twice interrupts a turn or quits",
+	"Enter sends · alt+enter, ctrl+j or \\ at the end adds a line · ↑↓ history · ctrl+r searches it · esc interrupts",
+	"ctrl+z undoes a change to the input, ctrl+y redoes it · ctrl+w and ctrl+delete delete a word · ctrl+u and ctrl+k to the line's start or end",
+	"PgUp/PgDn and the wheel scroll · ctrl+↑↓ jump between your messages · ctrl+f finds text · ctrl+home/end go to the top or end",
+	"ctrl+o shows thinking and output · ctrl+l redraws · ctrl+c clears, twice interrupts a turn or quits",
 	"shift+tab cycles the approval mode: default, auto-edit, plan (yolo only through /mode yolo)",
 	"@ attaches a file (Tab completes it) · drag to select and copy, double-click a word, triple-click a line",
 	"↓ from an empty box shows the agents: enter opens one, delete stops it, ctrl+c stops the one on screen",

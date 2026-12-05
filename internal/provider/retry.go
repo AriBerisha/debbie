@@ -6,6 +6,10 @@ import (
 	"io"
 	"math/rand/v2"
 	"net"
+	"net/http"
+	"regexp"
+	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -140,4 +144,31 @@ func retryWait(attempt int, err error) time.Duration {
 	}
 	base := time.Second << attempt
 	return min(base+time.Duration(rand.Int64N(int64(base)/2+1)), maxRetryWait)
+}
+
+// overflowRE matches what servers say when a request holds more tokens
+// than the model's context: llama-server ("exceeds the available context
+// size"), vLLM and OpenAI ("maximum context length is"), Anthropic
+// ("prompt is too long").
+var overflowRE = regexp.MustCompile(`(?i)exceeds? the (available )?context|context size has been exceeded|maximum context length|context[ _]length[ _]exceeded|context window|prompt is too long|input is too long|too many (input )?tokens`)
+
+// overflowLimitRE finds the context size in such a message.
+var overflowLimitRE = regexp.MustCompile(`(?i)(?:context size|context length is|context window is|context window of|maximum context length is)\D{0,12}?([\d,]{3,})|([\d,]{3,}) (?:token )?maximum`)
+
+// ContextOverflow reports whether err is a server refusing a request for
+// holding more tokens than the model's context, and the context's size
+// where the server says it (0 otherwise).
+func ContextOverflow(err error) (limit int, ok bool) {
+	var api *APIError
+	if !errors.As(err, &api) || api.Status != 0 && api.Status != http.StatusBadRequest && api.Status != http.StatusRequestEntityTooLarge {
+		return 0, false
+	}
+	if api.Type != "exceed_context_size_error" && !overflowRE.MatchString(api.Message) {
+		return 0, false
+	}
+	if m := overflowLimitRE.FindStringSubmatch(api.Message); m != nil {
+		digits := strings.ReplaceAll(m[1]+m[2], ",", "")
+		limit, _ = strconv.Atoi(digits)
+	}
+	return limit, true
 }

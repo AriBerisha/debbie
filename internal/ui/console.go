@@ -53,12 +53,20 @@ func NewConsole(term Terminal, in io.Reader, out io.Writer, redactor *config.Red
 	go c.watch(sigs)
 
 	var interrupted func() bool
+	var end func() error
 	if term.Interactive && runtime.GOOS == "windows" {
 		interrupted = c.recentlyInterrupted
+		if term.in != nil {
+			end = lineEnder(term.in)
+		}
 	}
-	c.input = newLineReader(in, interrupted)
+	c.input = newLineReader(in, interrupted, end)
 	if term.in != nil {
-		c.openKeys = func(o inputOptions) (keyboard, error) { return openKeyboard(term.in, o) }
+		c.openKeys = func(o inputOptions) (keyboard, error) {
+			// A line read left in flight would take the keys.
+			c.input.release()
+			return openKeyboard(term.in, o)
+		}
 	}
 	return c
 }
@@ -125,6 +133,17 @@ var (
 // the user presses Ctrl+C or the input ends.
 func (c *Console) readLine(echo bool) (string, error) {
 	c.out.Flush()
+	// A question asked once the command is over starts no read: no Ctrl+C
+	// would end it, and it would take the keys meant for what comes next.
+	// (The select below asks for a line before it looks at what is ready.)
+	select {
+	case <-c.quit:
+		return "", errQuit
+	case <-c.cmdDone:
+		c.r.println("")
+		return "", errInterrupted
+	default:
+	}
 	select {
 	case <-c.quit:
 		return "", errQuit

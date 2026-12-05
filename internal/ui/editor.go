@@ -26,7 +26,24 @@ type editor struct {
 
 	chips    map[rune]chip // pastes shown as chips, by the character standing for each
 	nextChip rune          // the character the next chip gets
+
+	// Undo and redo (Ctrl+Z, Ctrl+Y): the text before each change, and
+	// after each one undone. Typing, or deleting, in one place is one
+	// change: lastKind and lastAt say what the last change was and where
+	// it left the cursor.
+	undos, redos []textState
+	lastKind     string
+	lastAt       int
 }
+
+// textState is the input box's text and cursor at one time.
+type textState struct {
+	text   []rune
+	cursor int
+}
+
+// maxUndo is how many changes undo goes back.
+const maxUndo = 200
 
 // A paste too long for the input box shows there as a chip, as in Claude
 // Code: "[Pasted text #1 +52 lines]". The chip is one character of the
@@ -128,11 +145,58 @@ func (e *editor) deleteSelection() bool {
 	return true
 }
 
+// change notes the text as it is before a change of the given kind, for
+// undo; it returns what to call after the change. A change of the kind
+// just made, where the last one left the cursor, continues it: typing a
+// word, or deleting it with Backspace, is undone at once.
+func (e *editor) change(kind string) func() {
+	before := string(e.text)
+	pushed := false
+	if kind == "" || kind != e.lastKind || e.cursor != e.lastAt || len(e.undos) == 0 {
+		e.undos = append(e.undos, textState{[]rune(before), e.cursor})
+		if len(e.undos) > maxUndo {
+			e.undos = e.undos[1:]
+		}
+		pushed = true
+	}
+	return func() {
+		e.lastKind, e.lastAt = kind, e.cursor
+		if string(e.text) == before {
+			if pushed {
+				e.undos = e.undos[:len(e.undos)-1] // it changed nothing
+			}
+			return
+		}
+		e.redos = nil // a new change: what was undone is gone for good
+	}
+}
+
+// undo puts back the text as it was before the last change; redo puts
+// back what undo took away. They report whether there was any.
+func (e *editor) undo() bool { return e.swapState(&e.undos, &e.redos) }
+func (e *editor) redo() bool { return e.swapState(&e.redos, &e.undos) }
+
+func (e *editor) swapState(from, to *[]textState) bool {
+	if len(*from) == 0 {
+		return false
+	}
+	*to = append(*to, textState{append([]rune(nil), e.text...), e.cursor})
+	st := (*from)[len(*from)-1]
+	*from = (*from)[:len(*from)-1]
+	e.text, e.cursor, e.anchor, e.column = st.text, st.cursor, -1, -1
+	e.lastKind = ""
+	return true
+}
+
 // clear empties the editor, as Ctrl+C does, keeping the text for ↑ to
-// bring back.
+// bring back, and for undo.
 func (e *editor) clear() {
 	if !e.empty() {
 		e.cleared = e.value()
+		defer e.change("clear")()
+		e.text, e.cursor, e.anchor, e.column = nil, 0, -1, -1
+		e.browse, e.draft = len(e.history), ""
+		return
 	}
 	e.reset()
 }
@@ -140,6 +204,7 @@ func (e *editor) clear() {
 // paste inserts pasted text at the cursor: as it is, or as a chip when it
 // is long. Its line endings become newlines; its tabs stay in a chip.
 func (e *editor) paste(s string) {
+	defer e.change("paste")()
 	e.deleteSelection()
 	s = strings.NewReplacer("\r\n", "\n", "\r", "\n").Replace(s)
 	lines := strings.Count(strings.TrimRight(s, "\n"), "\n") + 1
@@ -226,16 +291,23 @@ func (e *editor) set(s string) {
 	e.cursor, e.anchor, e.column = len(e.text), -1, -1
 }
 
-// reset empties the editor and stops browsing the history.
+// reset empties the editor and stops browsing the history: a new message,
+// which undo doesn't go back from.
 func (e *editor) reset() {
 	e.set("")
 	e.browse, e.draft = len(e.history), ""
+	e.undos, e.redos, e.lastKind = nil, nil, ""
 }
 
 // insert types s at the cursor. Carriage returns become newlines and tabs
 // four spaces; other control characters are dropped, and so are the
 // characters that stand for chips.
 func (e *editor) insert(s string) {
+	kind := "type"
+	if strings.ContainsAny(s, " \n") || e.hasSelection() {
+		kind = "" // a word ends, or a selection is typed over: a change of its own
+	}
+	defer e.change(kind)()
 	e.deleteSelection()
 	s = strings.NewReplacer("\r\n", "\n", "\r", "\n", "\t", "    ").Replace(s)
 	var rs []rune
@@ -250,6 +322,7 @@ func (e *editor) insert(s string) {
 }
 
 func (e *editor) backspace() {
+	defer e.change("backspace")()
 	if e.deleteSelection() {
 		return
 	}
@@ -261,6 +334,7 @@ func (e *editor) backspace() {
 }
 
 func (e *editor) del() {
+	defer e.change("delete")()
 	if e.deleteSelection() {
 		return
 	}
@@ -323,6 +397,7 @@ func (e *editor) end()  { e.cursor, e.column = e.lineEnd(), -1 }
 // killEnd from the cursor to the end of the line (Ctrl+K), and killWord the
 // word before the cursor (Ctrl+W).
 func (e *editor) killStart() {
+	defer e.change("")()
 	e.anchor = -1
 	start := e.lineStart()
 	e.text = append(e.text[:start], e.text[e.cursor:]...)
@@ -330,16 +405,28 @@ func (e *editor) killStart() {
 }
 
 func (e *editor) killEnd() {
+	defer e.change("")()
 	e.anchor = -1
 	e.text = append(e.text[:e.cursor], e.text[e.lineEnd():]...)
 	e.column = -1
 }
 
 func (e *editor) killWord() {
+	defer e.change("")()
 	e.anchor = -1
 	end := e.cursor
 	e.wordLeft()
 	e.text = append(e.text[:e.cursor], e.text[end:]...)
+}
+
+// killWordRight deletes the word after the cursor (Ctrl+Delete, Alt+D).
+func (e *editor) killWordRight() {
+	defer e.change("")()
+	e.anchor = -1
+	start := e.cursor
+	e.wordRight()
+	e.text = append(e.text[:start], e.text[e.cursor:]...)
+	e.cursor = start
 }
 
 // layout wraps the text into rows width columns wide and finds the cursor:
