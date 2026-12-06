@@ -48,6 +48,11 @@ var (
 	procSendInput                    = user32.NewProc("SendInput")
 	procVkKeyScanW                   = user32.NewProc("VkKeyScanW")
 	procMapVirtualKeyW               = user32.NewProc("MapVirtualKeyW")
+	procShowWindow                   = user32.NewProc("ShowWindow")
+	procSetForegroundWindow          = user32.NewProc("SetForegroundWindow")
+	procBringWindowToTop             = user32.NewProc("BringWindowToTop")
+	procAttachThreadInput            = user32.NewProc("AttachThreadInput")
+	procSwitchToThisWindow           = user32.NewProc("SwitchToThisWindow")
 
 	procCreateCompatibleDC = gdi32.NewProc("CreateCompatibleDC")
 	procCreateDIBSection   = gdi32.NewProc("CreateDIBSection")
@@ -60,6 +65,7 @@ var (
 	procDwmGetWindowAttribute = dwmapi.NewProc("DwmGetWindowAttribute")
 
 	procQueryFullProcessImageNameW = kernel32.NewProc("QueryFullProcessImageNameW")
+	procGetCurrentThreadId         = kernel32.NewProc("GetCurrentThreadId")
 )
 
 const (
@@ -81,6 +87,7 @@ const (
 	wsExAppWindow    = 0x00040000
 	wsExNoActivate   = 0x08000000
 	processQueryInfo = 0x1000 // PROCESS_QUERY_LIMITED_INFORMATION
+	swRestore        = 9
 
 	inputMouse    = 0
 	inputKeyboard = 1
@@ -340,6 +347,53 @@ func (winDesktop) windowShot(_ context.Context, id uint64) (s shot, err error) {
 		return nil
 	})
 	return s, err
+}
+
+// focus brings a window to the front. Windows lets a program do that only
+// when it made the latest input, which the user typing in the terminal is
+// not: then debbie joins its thread to the input of the window in front,
+// which may (tested 2026-12-06: SetForegroundWindow alone failed, joined it
+// worked), and last tries SwitchToThisWindow, as Alt+Tab does.
+func (winDesktop) focus(_ context.Context, id uint64) error {
+	h := uintptr(id)
+	return dpiAware(func() error {
+		if ok, _, _ := procIsWindow.Call(h); ok == 0 {
+			return fmt.Errorf("window %d is gone: desktop_windows lists the open ones", id)
+		}
+		if icon, _, _ := procIsIconic.Call(h); icon != 0 {
+			procShowWindow.Call(h, swRestore)
+		}
+		front := func() bool {
+			for range 10 {
+				if fg, _, _ := procGetForegroundWindow.Call(); fg == h {
+					return true
+				}
+				time.Sleep(30 * time.Millisecond)
+			}
+			return false
+		}
+		procSetForegroundWindow.Call(h)
+		if front() {
+			return nil
+		}
+		fg, _, _ := procGetForegroundWindow.Call()
+		them, _, _ := procGetWindowThreadProcessId.Call(fg, 0)
+		me, _, _ := procGetCurrentThreadId.Call()
+		if them != 0 && them != me {
+			procAttachThreadInput.Call(me, them, 1)
+			procBringWindowToTop.Call(h)
+			procSetForegroundWindow.Call(h)
+			procAttachThreadInput.Call(me, them, 0)
+			if front() {
+				return nil
+			}
+		}
+		procSwitchToThisWindow.Call(h, 1)
+		if front() {
+			return nil
+		}
+		return fmt.Errorf("Windows didn't let debbie bring window %d to the front (its taskbar button may flash instead): clicking its taskbar button does", id)
+	})
 }
 
 // black says whether an image is all black, as PrintWindow leaves it for

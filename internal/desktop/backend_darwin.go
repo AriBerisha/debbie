@@ -138,20 +138,32 @@ function run() {
     const b = w.kCGWindowBounds || {};
     const f = !focused && w.kCGWindowOwnerPID === front;
     if (f) focused = true;
-    out.push({id: w.kCGWindowNumber, app: w.kCGWindowOwnerName || '', title: w.kCGWindowName || '',
+    out.push({id: w.kCGWindowNumber, pid: w.kCGWindowOwnerPID, app: w.kCGWindowOwnerName || '', title: w.kCGWindowName || '',
       x: b.X || 0, y: b.Y || 0, w: b.Width || 0, h: b.Height || 0, focused: f});
   }
   return JSON.stringify(out);
 }`
 
-func (m macDesktop) windows(ctx context.Context) ([]window, error) {
-	var list []struct {
-		ID         uint64
-		App, Title string
-		X, Y, W, H float64
-		Focused    bool
-	}
+// macWindow is a window as the windows script lists it.
+type macWindow struct {
+	ID         uint64
+	PID        int
+	App, Title string
+	X, Y, W, H float64
+	Focused    bool
+}
+
+func (m macDesktop) list(ctx context.Context) ([]macWindow, error) {
+	var list []macWindow
 	if err := m.jxa(ctx, windowsScript, nil, &list); err != nil {
+		return nil, err
+	}
+	return list, nil
+}
+
+func (m macDesktop) windows(ctx context.Context) ([]window, error) {
+	list, err := m.list(ctx)
+	if err != nil {
 		return nil, err
 	}
 	ws := make([]window, 0, len(list))
@@ -159,6 +171,47 @@ func (m macDesktop) windows(ctx context.Context) ([]window, error) {
 		ws = append(ws, window{ID: w.ID, App: w.App, Title: w.Title, Area: rect{int(w.X), int(w.Y), int(w.W), int(w.H)}, Focused: w.Focused})
 	}
 	return ws, nil
+}
+
+// focusScript makes a window's app the active one and raises the window:
+// macOS 14 may refuse an app activating another, so System Events, which
+// the user allows for the mouse and keys anyway, sets it frontmost too.
+const focusScript = `ObjC.import('AppKit');
+function run(argv) {
+  const a = JSON.parse(argv[0]);
+  const app = $.NSRunningApplication.runningApplicationWithProcessIdentifier(a.pid);
+  if (!app || app.isNil()) throw new Error('the app is gone');
+  app.unhide;
+  app.activateWithOptions(3);
+  try {
+    const p = Application('System Events').processes.whose({unixId: a.pid})[0];
+    p.frontmost = true;
+    const ws = p.windows.whose({name: a.title});
+    if (ws.length > 0) ws[0].actions.byName('AXRaise').perform();
+  } catch (e) {}
+  delay(0.2);
+  return JSON.stringify({front: $.NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier});
+}`
+
+func (m macDesktop) focus(ctx context.Context, id uint64) error {
+	list, err := m.list(ctx)
+	if err != nil {
+		return err
+	}
+	for _, w := range list {
+		if w.ID != id {
+			continue
+		}
+		var out struct{ Front int }
+		if err := m.jxa(ctx, focusScript, map[string]any{"pid": w.PID, "title": w.Title}, &out); err != nil {
+			return err
+		}
+		if out.Front != w.PID {
+			return fmt.Errorf("macOS didn't bring %s to the front: allow the terminal app in System Settings › Privacy & Security › Accessibility and Automation", w.App)
+		}
+		return nil
+	}
+	return fmt.Errorf("window %d isn't on the screen: desktop_windows lists the open ones", id)
 }
 
 func (m macDesktop) windowShot(ctx context.Context, id uint64) (shot, error) {

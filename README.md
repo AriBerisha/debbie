@@ -93,13 +93,15 @@ writing scripts of its own for it:
 |---|---|
 | `desktop_windows` | lists the open windows: app, title, place, which has the focus |
 | `desktop_screenshot` | the whole screen, or one window (even behind others), or a zoom into part of the last screenshot |
-| `desktop_mouse` | moves, clicks (left, right, middle, double), drags and scrolls, at pixels of the last screenshot |
+| `desktop_focus` | brings a window to the front, as when you ask it to open a program that is already running |
+| `desktop_mouse` | moves, clicks (left, right, middle, double), drags and scrolls, at pixels of the last screenshot; a window's screenshot brings that window forward first |
 | `desktop_keys` | types text and presses keys such as `ctrl+s` or `enter` |
 
 Screenshots are scaled to about 1,500 pixels across, which is what a model reads anyway, and an
 action can return the next screenshot itself, saving a round trip. The first screenshot of a
 session asks you (yolo doesn't); the mouse and keys ask as commands do, where "yes for this
-session" covers them all, and plan and editor mode leave them out.
+session" covers them all (bringing a window to the front counts as using them), and plan and
+editor mode leave them out.
 
 - **macOS** asks you to allow your terminal app for Screen Recording, Accessibility and, to type
   text, Automation of System Events.

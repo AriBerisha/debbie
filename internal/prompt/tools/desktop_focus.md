@@ -1,0 +1,1 @@
+Brings a window to the front and gives it the keyboard focus, restoring it if it is minimized: window is its id from desktop_windows, or part of its title or app. This is how to open or switch to a program that is already running; to start one that isn't, run it with the shell. screenshot: true returns a screenshot of the window once it is in front.

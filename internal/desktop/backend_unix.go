@@ -159,6 +159,14 @@ func (d *unixDesktop) windowShot(_ context.Context, id uint64) (shot, error) {
 	return x.windowShot(id)
 }
 
+func (d *unixDesktop) focus(_ context.Context, id uint64) error {
+	x, err := d.needX()
+	if err != nil {
+		return err
+	}
+	return x.focus(id)
+}
+
 func (d *unixDesktop) cursor(context.Context) (int, int, bool) {
 	if d.x == nil {
 		return 0, 0, false

@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"image"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -80,6 +81,9 @@ type backend interface {
 	screen(ctx context.Context) (shot, error)
 	windowShot(ctx context.Context, id uint64) (shot, error)
 	windows(ctx context.Context) ([]window, error)
+	// focus brings a window to the front and gives it the keyboard,
+	// restoring it if it is minimized, and fails if the system wouldn't.
+	focus(ctx context.Context, id uint64) error
 	// cursor says where the pointer is; ok is false when the system can't.
 	cursor(ctx context.Context) (x, y int, ok bool)
 	mouse(ctx context.Context, a mouseAction) error
@@ -99,6 +103,9 @@ type Desktop struct {
 
 	mu    sync.Mutex
 	frame *frame
+	// moved says desktop_focus brought a window to the front since the
+	// latest screenshot: keys go to that one, not the screenshot's.
+	moved bool
 }
 
 // New returns the desktop tools of a session; Refresh offers them.
@@ -114,7 +121,7 @@ func (d *Desktop) Refresh() {
 	_, has := d.Registry.Lookup("desktop_screenshot")
 	switch {
 	case want && !has:
-		d.Registry.Add(Windows{d}, Screenshot{d}, Mouse{d}, Keys{d})
+		d.Registry.Add(Windows{d}, Screenshot{d}, Focus{d}, Mouse{d}, Keys{d})
 	case !want && has:
 		d.Registry.Remove("desktop_")
 	}
@@ -181,28 +188,40 @@ func (f *frame) pixel(x, y int) (int, int, bool) {
 }
 
 // now returns the area the screenshot shows as it is now: a window moved
-// since takes its pixels along.
-func (f *frame) now(ctx context.Context, be backend) (rect, error) {
+// since takes its pixels along. With front, a window that isn't in front is
+// brought there first, so that a click lands on it and keys go to it, not
+// to whatever covers it: a window's screenshot shows it even behind others.
+func (f *frame) now(ctx context.Context, be backend, front bool) (rect, error) {
 	if f.window == 0 {
 		return f.area, nil
 	}
-	ws, err := be.windows(ctx)
-	if err != nil {
-		return rect{}, err
-	}
-	for _, w := range ws {
-		if w.ID != f.window {
+	for try := 0; ; try++ {
+		ws, err := be.windows(ctx)
+		if err != nil {
+			return rect{}, err
+		}
+		i := slices.IndexFunc(ws, func(w window) bool { return w.ID == f.window })
+		if i < 0 {
+			return rect{}, fmt.Errorf("the window %s is gone: take a new screenshot", f.title)
+		}
+		w := ws[i]
+		if front && try == 0 && (w.Minimized || !w.Focused) {
+			if err := be.focus(ctx, w.ID); err != nil {
+				return rect{}, err
+			}
+			if err := pause(ctx, 150*time.Millisecond); err != nil {
+				return rect{}, err
+			}
 			continue
 		}
 		if w.Minimized {
-			return rect{}, fmt.Errorf("the window %s is minimized now: restore it, then take a new screenshot", f.title)
+			return rect{}, fmt.Errorf("the window %s is minimized now: desktop_focus restores it", f.title)
 		}
 		a := f.area
 		a.X += w.Area.X - f.source.X
 		a.Y += w.Area.Y - f.source.Y
 		return a, nil
 	}
-	return rect{}, fmt.Errorf("the window %s is gone: take a new screenshot", f.title)
 }
 
 // capture takes the screenshot a frame describes: its window or the whole
@@ -260,7 +279,7 @@ func (d *Desktop) take(ctx context.Context, be backend, window uint64, title str
 		return tools.Result{}, err
 	}
 	f := &frame{window: window, title: title, source: source, zoom: zoom, area: s.area, w: img.Bounds().Dx(), h: img.Bounds().Dy()}
-	d.frame = f
+	d.frame, d.moved = f, false
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "A screenshot of %s comes with this result: %d×%d pixels", f.what(), f.w, f.h)
@@ -461,7 +480,12 @@ func (t Screenshot) Prepare(_ context.Context, _ *tools.Env, args tools.Args) (*
 				return tools.Result{}, fmt.Errorf("the window %q is minimized: restore it first, as from the taskbar or the dock", w.Title)
 			}
 			title := fmt.Sprintf("%q (%s)", w.Title, orDash(w.App))
-			return t.d.take(ctx, be, w.ID, title, rect{})
+			res, err := t.d.take(ctx, be, w.ID, title, rect{})
+			if err == nil && !w.Focused {
+				// Models took a window's screenshot for bringing it forward.
+				res.Output += " The window isn't in front, and a screenshot changes nothing on the screen: desktop_focus brings it to the front, as a click in it does."
+			}
+			return res, err
 		})
 	}
 	return call, nil
@@ -491,6 +515,60 @@ func (d *Desktop) after(ctx context.Context, be backend, done string) (tools.Res
 	}
 	res.Output = done + " " + res.Output
 	return res, nil
+}
+
+// Focus is the desktop_focus tool.
+type Focus struct{ d *Desktop }
+
+func (Focus) Name() string        { return "desktop_focus" }
+func (Focus) Kind() tools.Kind    { return tools.Execute }
+func (Focus) Description() string { return prompt.Tool("desktop_focus") }
+func (Focus) Params() []tools.Param {
+	return []tools.Param{
+		{Name: "window", Type: "string", Required: true, Description: "The window's id from desktop_windows, or part of its title or app."},
+		{Name: "screenshot", Type: "boolean", Description: "true to get a screenshot of the window once it is in front."},
+	}
+}
+
+func (t Focus) Prepare(_ context.Context, _ *tools.Env, args tools.Args) (*tools.Call, error) {
+	name := strings.TrimSpace(args.String("window"))
+	if name == "" {
+		return nil, errors.New("window names the window: its id from desktop_windows, or part of its title or app")
+	}
+	shoot := args.Bool("screenshot")
+	call := acting(&tools.Call{Kind: tools.Execute, Summary: "desktop_focus " + name,
+		Preview: "The model brings a window to the front: " + name + "."})
+	call.Run = func(ctx context.Context) (tools.Result, error) {
+		return t.d.use(ctx, func(be backend) (tools.Result, error) {
+			ws, err := be.windows(ctx)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			w, err := pick(ws, name)
+			if err != nil {
+				return tools.Result{}, err
+			}
+			if err := be.focus(ctx, w.ID); err != nil {
+				return tools.Result{}, err
+			}
+			t.d.moved = true
+			title := fmt.Sprintf("%q (%s)", w.Title, orDash(w.App))
+			done := "Done: the window " + title + " is in front and has the keyboard focus."
+			if !shoot {
+				return tools.Result{Output: done, Display: "in front"}, nil
+			}
+			if err := pause(ctx, settle); err != nil {
+				return tools.Result{}, err
+			}
+			res, err := t.d.take(ctx, be, w.ID, title, rect{})
+			if err != nil {
+				return tools.Result{Output: done + " The screenshot after it failed: " + err.Error(), Display: "in front", Warn: true}, nil
+			}
+			res.Output = done + " " + res.Output
+			return res, nil
+		})
+	}
+	return call, nil
 }
 
 // Mouse is the desktop_mouse tool.
@@ -591,7 +669,7 @@ func (t Mouse) Prepare(_ context.Context, _ *tools.Env, args tools.Args) (*tools
 			if a.At {
 				f := t.d.frame
 				if f == nil {
-					return tools.Result{}, errors.New("take a screenshot first: x and y are pixels of the latest desktop_screenshot")
+					return tools.Result{}, errors.New("take a screenshot first: x and y are pixels of the latest desktop_screenshot. To bring a window to the front, use desktop_focus")
 				}
 				points := [][2]int{{x, y}}
 				if a.Kind == "drag" {
@@ -602,7 +680,7 @@ func (t Mouse) Prepare(_ context.Context, _ *tools.Env, args tools.Args) (*tools
 						return tools.Result{}, fmt.Errorf("%d,%d is outside the latest screenshot, which is %d×%d pixels", p[0], p[1], f.w, f.h)
 					}
 				}
-				area, err := f.now(ctx, be)
+				area, err := f.now(ctx, be, true)
 				if err != nil {
 					return tools.Result{}, err
 				}
@@ -665,6 +743,13 @@ func (t Keys) Prepare(_ context.Context, _ *tools.Env, args tools.Args) (*tools.
 		Preview: "The keys go to the window that has the focus.\n" + strings.Join(preview, "\n")})
 	call.Run = func(ctx context.Context) (tools.Result, error) {
 		return t.d.use(ctx, func(be backend) (tools.Result, error) {
+			// The keys go to the window of the latest screenshot, if it was
+			// one, unless desktop_focus picked another since.
+			if f := t.d.frame; f != nil && f.window != 0 && !t.d.moved {
+				if _, err := f.now(ctx, be, true); err != nil {
+					return tools.Result{}, err
+				}
+			}
 			if text != "" {
 				if err := be.typeText(ctx, text); err != nil {
 					return tools.Result{}, err

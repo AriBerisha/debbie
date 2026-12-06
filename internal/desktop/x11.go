@@ -652,6 +652,59 @@ func (x *xConn) pointer() (int, int, bool) {
 	return les16(rep[16:]), les16(rep[18:]), true
 }
 
+// focus brings a window to the front and gives it the keyboard: it asks
+// the window manager (_NET_ACTIVE_WINDOW, which also restores a minimized
+// window), and without one raises and focuses the window itself.
+func (x *xConn) focus(id uint64) error {
+	win := uint32(id)
+	if _, err := x.geometry(win); err != nil {
+		return fmt.Errorf("window %d is gone: desktop_windows lists the open ones", id)
+	}
+	active, _ := x.atom("_NET_ACTIVE_WINDOW")
+	if active != 0 {
+		err := x.send(request(25, 0, func(b *xbuf) { // SendEvent
+			b.u32(x.root)
+			b.u32(0x180000) // SubstructureNotify | SubstructureRedirect
+			b.u8(33)        // ClientMessage
+			b.u8(32)
+			b.u16(0)
+			b.u32(win)
+			b.u32(active)
+			b.u32(2) // from a pager, as a person's choice
+			for range 4 {
+				b.u32(0)
+			}
+		}))
+		if err != nil {
+			return err
+		}
+	}
+	x.send(request(8, 0, func(b *xbuf) { b.u32(win) })) // MapWindow
+	x.send(request(12, 0, func(b *xbuf) {               // ConfigureWindow: above the rest
+		b.u32(win)
+		b.u16(0x40)
+		b.u16(0)
+		b.u32(0)
+	}))
+	if err := x.sync(); err != nil {
+		return err
+	}
+	for range 20 {
+		if t, v := x.namedProperty(x.root, "_NET_ACTIVE_WINDOW"); t == atomWindow && len(v) >= 4 && le32(v) == win {
+			return nil
+		}
+		if rep, err := x.call(request(43, 0, nil)); err == nil && le32(rep[8:]) == win {
+			return nil
+		}
+		time.Sleep(25 * time.Millisecond)
+		if active == 0 {
+			x.send(request(42, 1, func(b *xbuf) { b.u32(win); b.u32(0) })) // SetInputFocus
+			x.sync()
+		}
+	}
+	return fmt.Errorf("the window manager didn't bring window %d to the front", id)
+}
+
 // startXTest finds the XTEST extension, which makes the input.
 func (x *xConn) startXTest() error {
 	if x.xtest != 0 {
