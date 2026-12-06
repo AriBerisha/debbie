@@ -1239,10 +1239,10 @@ func (s *Session) needsApproval(c *tools.Call) bool {
 	if c.SessionKey != "" && s.allowed[c.SessionKey] {
 		return false
 	}
-	if c.Ask != "" || s.taintAsks(c.Kind) {
+	mode := s.Mode()
+	if c.Ask != "" && !(c.YoloSkips && mode == config.ApprovalYolo) || s.taintAsks(c.Kind) {
 		return true
 	}
-	mode := s.Mode()
 	if len(c.Outside) > 0 && mode != config.ApprovalYolo {
 		return true
 	}

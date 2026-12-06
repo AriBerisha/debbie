@@ -432,14 +432,15 @@ func (t *TaskTool) session(full bool) (*Session, error) {
 // subagentTools are a subagent's tools: those that only read, or with full
 // all of them; never task, so a subagent starts no subagents, nor ask_user,
 // since only the user's own agent asks them anything, and never
-// the browser's, whose one tab subagents working side by side would share.
+// the browser's, whose one tab subagents working side by side would share,
+// nor the desktop's, whose one mouse and keyboard they would.
 func subagentTools(reg *tools.Registry, full bool) *tools.Registry {
 	sub := tools.NewRegistry()
 	if reg == nil {
 		return sub
 	}
 	for _, name := range reg.Names() {
-		if tool, ok := reg.Lookup(name); ok && name != "task" && name != "ask_user" && !strings.HasPrefix(name, "browser_") && (full || tool.Kind() == tools.Read) {
+		if tool, ok := reg.Lookup(name); ok && name != "task" && name != "ask_user" && !strings.HasPrefix(name, "browser_") && !strings.HasPrefix(name, "desktop_") && (full || tool.Kind() == tools.Read) {
 			sub.Add(tool)
 		}
 	}

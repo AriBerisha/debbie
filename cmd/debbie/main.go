@@ -24,6 +24,7 @@ import (
 	"debbie/internal/browser"
 	"debbie/internal/config"
 	"debbie/internal/cost"
+	"debbie/internal/desktop"
 	"debbie/internal/effort"
 	"debbie/internal/mcp"
 	"debbie/internal/prompt"
@@ -331,6 +332,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		workers.Current, cfg.Subagents.MaxTurns))
 	session.SetAgentNote(workers.Note)
 	session.SetVision(func() bool { return active.Provider.Vision })
+	// The desktop's tools (SPEC §8.5): for a model that sees images.
+	screen := desktop.New(registry, func() bool { return active.Provider.Vision }, func() []string { return shell.Env })
+	screen.Refresh()
 	if term.Interactive {
 		// The model's questions need someone at the keyboard: piped input
 		// can't pick an answer.
@@ -380,6 +384,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if access != nil {
 			access.Refresh() // screenshots for a model that sees images
 		}
+		screen.Refresh()
 		return c, nil
 	}
 	// models and setModel list and switch the models of the provider in use
@@ -394,6 +399,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if access != nil {
 			access.Refresh()
 		}
+		screen.Refresh()
 		return active, warning, nil
 	}
 
@@ -540,7 +546,7 @@ func providerCommand(args []string, stdout, stderr io.Writer) int {
 	flags.StringVar(&o.APIKeyEnv, "api-key-env", "", "the environment variable that holds the API key")
 	flags.StringVar(&o.Pin, "pin", "", "the SHA-256 fingerprint of a certificate no trusted authority vouches for")
 	flags.BoolVar(&o.Default, "default", false, "make it the default provider")
-	flags.BoolVar(&o.Vision, "vision", false, "the model sees images: the browser tools may send it screenshots")
+	flags.BoolVar(&o.Vision, "vision", false, "the model sees images: it gets screenshots of the desktop and the browser, and the mouse and keyboard")
 	configFlag := flags.String("config", "", "config file to use instead of $"+app.EnvVar("CONFIG")+" or the default location")
 	if err := flags.Parse(args[1:]); err != nil {
 		if errors.Is(err, flag.ErrHelp) {

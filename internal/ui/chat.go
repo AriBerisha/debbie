@@ -454,7 +454,7 @@ func (c *chat) toolsCommand() {
 	kinds := map[tools.Kind]string{tools.Read: "reads", tools.Edit: "changes files", tools.Execute: "runs commands"}
 	for _, name := range reg.Names() {
 		tool, _ := reg.Lookup(name)
-		line := fmt.Sprintf("%-16s %s", name, kinds[tool.Kind()])
+		line := fmt.Sprintf("%-19s %s", name, kinds[tool.Kind()])
 		if !s.Available(tool.Kind()) {
 			line += c.st.gray(" (not in " + s.Mode() + " mode)")
 		}

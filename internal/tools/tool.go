@@ -87,6 +87,10 @@ type Call struct {
 	// change outside the workspace sets SessionFor too, to its folder.
 	Ask        string
 	SessionFor string
+	// YoloSkips lets yolo mode run a call with a question of its own
+	// without asking, as it runs a read outside the workspace: the
+	// desktop's screenshots and its mouse and keys (SPEC §8.5).
+	YoloSkips bool
 	// OnlyLooks says a command seems to change nothing: the agent loop
 	// counts it as reading when it watches for a model that never acts.
 	OnlyLooks bool

@@ -100,7 +100,7 @@ func (m *Manager) editItems(name string, prov *config.Provider) []editItem {
 		add("vision", "Sees images", map[bool]string{true: "yes", false: "no"}[prov.Vision], func(ctx context.Context, p Prompter) (bool, error) {
 			return m.editWith(name, p, func(w *Wizard, next, old *config.Provider) error {
 				var err error
-				next.Vision, err = yesNo(p, "Can "+next.Model+" see images (a vision model)? Then the browser tools also send it screenshots.", old.Vision)
+				next.Vision, err = yesNo(p, "Can "+next.Model+" see images (a vision model)? Then it gets screenshots of your desktop and the browser, and can use the mouse and keyboard, as you allow.", old.Vision)
 				return err
 			})
 		})

@@ -173,10 +173,11 @@ func (w *Wizard) server(ctx context.Context, prov *config.Provider, preset Prese
 	}
 
 	// 6. Whether the model sees images: a server can't be relied on to
-	// say. Only then do the browser tools take screenshots (SPEC §20.4).
+	// say. Only then do the browser tools take screenshots (SPEC §20.4),
+	// and the desktop tools exist (SPEC §8.5).
 	visionDef := old != nil && old.Vision
-	prov.Vision, err = yesNo(w.P, "Can "+prov.Model+" see images (a vision model)? Then the browser tools also send it screenshots; "+
-		"otherwise they only read a page's text.", visionDef)
+	prov.Vision, err = yesNo(w.P, "Can "+prov.Model+" see images (a vision model)? Then it gets screenshots of your desktop and the browser, "+
+		"and can use the mouse and keyboard, as you allow; otherwise the browser tools only read a page's text.", visionDef)
 	return err
 }
 

@@ -1813,7 +1813,7 @@ func (f *fullscreen) toolsList() {
 	var lines []string
 	for _, name := range reg.Names() {
 		tool, _ := reg.Lookup(name)
-		line := fmt.Sprintf("%-16s %s", name, map[tools.Kind]string{tools.Read: "reads", tools.Edit: "changes files", tools.Execute: "runs commands"}[tool.Kind()])
+		line := fmt.Sprintf("%-19s %s", name, map[tools.Kind]string{tools.Read: "reads", tools.Edit: "changes files", tools.Execute: "runs commands"}[tool.Kind()])
 		if !s.Available(tool.Kind()) {
 			line += " (not in " + s.Mode() + " mode)"
 		}
