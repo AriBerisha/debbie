@@ -145,7 +145,7 @@ func (c *Config) validate(v *validator) {
 		v.errorf("subagents.max_turns", "must be at least 1")
 	}
 	if c.MaxTurns < 0 {
-		v.errorf("max_turns", "must be at least 1, or left out for 100")
+		v.errorf("max_turns", "must be at least 1, or left out for no limit")
 	}
 	for model, p := range c.Prices {
 		if strings.TrimSpace(model) == "" {

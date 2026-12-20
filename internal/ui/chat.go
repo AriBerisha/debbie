@@ -57,6 +57,13 @@ type ChatOptions struct {
 	// ServerContext asks the provider in use how much context its model
 	// has, for /context; nil when it can't be asked.
 	ServerContext func(ctx context.Context) (setup.ContextReport, error)
+	// ProviderModels lists the models of any configured provider, and
+	// ModelInfo asks its server about one of them: how much context it has
+	// there and the effort levels it takes. Both are for choosing what
+	// agents run on (/provider workers); nil where the servers can't be
+	// asked.
+	ProviderModels func(ctx context.Context, name string) ([]provider.ModelInfo, error)
+	ModelInfo      func(ctx context.Context, name, model string) (setup.ContextReport, []effort.Level, error)
 	// Notices and Warnings are shown under the banner, which starts with a
 	// cleared screen. A notice starting with "✓ " reports something done;
 	// the check is drawn in a symbol the terminal's font has.

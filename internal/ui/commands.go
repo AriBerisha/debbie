@@ -49,12 +49,12 @@ var commandList = []command{
 			{"default", "asks before edits and commands", false}, {"editor", "edits without asking, runs no commands", false},
 			{"auto", "edits without asking, asks before commands", false}, {"yolo", "runs edits and commands without asking", false}}},
 	{name: "/model", args: "[id]", about: "switch the model of the provider in use: pick from the server's list, or name one"},
-	{name: "/provider", args: "[subcommand]", about: "list, add, edit, test, trust, use, default or remove providers; choose what agents run on",
+	{name: "/provider", args: "[subcommand]", about: "list, add, edit, test, trust, use, default or remove providers; pick what agents run on",
 		subs: []subcommand{{"list", "the providers", false}, {"add", "add a provider, step by step", false},
 			{"edit", "change a provider, vision among it", true}, {"test", "check a provider", true},
 			{"trust", "trust a server's certificate", true}, {"use", "switch to a provider", true},
 			{"default", "the provider sessions start with", true}, {"remove", "remove a provider", true},
-			{"workers", "what agents run on: a provider, a model, an effort; or off", true}}},
+			{"workers", "what agents run on: alone, pick a provider, a model, its context and an effort; or name them; or off", true}}},
 	{name: "/quit", about: "leave (or ctrl+c twice, or ctrl+d)"},
 	{name: "/resume", args: "[text | rename <name>]", about: "go back to an earlier conversation in this folder, or name this one",
 		subs: []subcommand{{"rename", "name this conversation, for /resume", true}}},
@@ -97,6 +97,7 @@ type commandUI interface {
 	web(arg string)
 	browserInstall()
 	provider(arg string)
+	workers()
 	prompt(name, arg string)
 }
 
@@ -179,6 +180,10 @@ func runCommand(u commandUI, cmd string) {
 		u.web(arg)
 	case "/provider":
 		if rest, ok := subArgument(arg, "workers"); ok {
+			if rest == "" {
+				u.workers() // the picker, where there are keys to pick with
+				return
+			}
 			report(workersCommand(opts, rest))
 			return
 		}
@@ -262,24 +267,10 @@ func workersCommand(opts *ChatOptions, arg string) (string, bool) {
 // workersUsage says what /provider workers takes.
 const workersUsage = "/provider workers <provider> [model] [effort], or /provider workers off for the conversation's own."
 
-// workersText describes what agents run on.
+// workersText describes what agents run on (workersNow, in workers.go), and
+// how to change it in one line.
 func workersText(m *setup.Manager) string {
-	sc := m.Config.Subagents
-	on := "the conversation's provider"
-	if sc.Provider != "" {
-		on = sc.Provider
-		if p := m.Config.Providers[sc.Provider]; p != nil && sc.Model == "" {
-			on += " · " + p.Model
-		}
-	}
-	if sc.Model != "" {
-		on += " · " + sc.Model
-	}
-	level := "the conversation's effort, at most medium"
-	if sc.Effort != "" {
-		level = "effort " + sc.Effort
-	}
-	return "Agents run on " + on + ", at " + level + ". " + workersUsage
+	return "Agents run on " + workersNow(m) + ". " + workersUsage
 }
 
 // skillCommand runs /skill for both UIs. It returns what to tell the user
@@ -463,6 +454,7 @@ func (l *lineCommands) web(arg string) {
 }
 func (l *lineCommands) browserInstall()     { l.c.browserInstall() }
 func (l *lineCommands) provider(arg string) { l.c.providerCommand(arg) }
+func (l *lineCommands) workers()            { l.quitting = l.c.workersPicker() }
 func (l *lineCommands) prompt(name, arg string) {
 	l.quitting = l.c.runPrompt(name, arg)
 }
@@ -531,4 +523,5 @@ func (s screenCommands) web(arg string) {
 }
 func (s screenCommands) browserInstall()         { s.f.browserInstall() }
 func (s screenCommands) provider(arg string)     { s.f.providerCommand(arg) }
+func (s screenCommands) workers()                { s.f.workersPicker() }
 func (s screenCommands) prompt(name, arg string) { s.f.runPrompt(name, arg) }

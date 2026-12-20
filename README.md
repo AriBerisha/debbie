@@ -65,8 +65,11 @@ reaches it by itself. In the fullscreen UI, ↓ from an empty input box shows th
 one, Delete or Ctrl+C in its view stops it. `/effort ultraworkflow` pushes the model to split
 substantial work; it reasons at high effort then.
 
-Agents can run on something cheaper than the conversation. `/provider workers` says what they
-run on, and changes it:
+Agents can run on something cheaper than the conversation. `/provider workers` picks what they
+run on, a step at a time: the provider, then one of the models its server lists (type to narrow
+the list), then that model's context size and the agents' effort, on two sliders. Esc goes back
+a step; Enter on the sliders saves all of it. `/provider` leads there too. Or name them in one
+line:
 
 ```text
 /provider workers home                     a Claude lead with workers on your local server
@@ -74,6 +77,9 @@ run on, and changes it:
 /provider workers home qwen3.8-flash low   with a model and an effort of their own
 /provider workers off                      back to the conversation's
 ```
+
+Each model has its own context size, the one `/context` sets: agents on another model than
+their provider's own go by that model's size, or by what the server says when none is set.
 
 Unless you set an effort for them, agents reason at the conversation's, at most medium. Up to
 four run at once on a cloud provider; on a server of your own, `subagents.max_parallel` decides

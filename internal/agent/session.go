@@ -23,9 +23,13 @@ import (
 
 // Limits of the agent loop (SPEC §7).
 const (
-	DefaultMaxTurns = 100 // model requests per message
-	maxFailures     = 3   // invalid calls of one kind in a row
-	maxRepeats      = 3   // identical calls, or texts, in a row; one more stops the turn
+	// DefaultMaxTurns is how many model requests one message may lead to:
+	// 0, no limit (changed 2026-12-13). Long tasks ran into the old 100 and
+	// stopped; the loop guards below end a turn that is really stuck, and
+	// Ctrl+C any other. max_turns in the config sets a limit.
+	DefaultMaxTurns = 0
+	maxFailures     = 3 // invalid calls of one kind in a row
+	maxRepeats      = 3 // identical calls, or texts, in a row; one more stops the turn
 
 	// A turn whose rounds of calls only repeat reads it already made, this
 	// many in a row, is told to act or report; at stallStop it ends, and the
@@ -263,7 +267,8 @@ func (s *Session) taintAsks(k tools.Kind) bool {
 	return (k == tools.Edit || k == tools.Execute) && s.Web() == config.WebSafe && s.Tainted()
 }
 
-// SetMaxTurns changes how many model requests one message may lead to.
+// SetMaxTurns changes how many model requests one message may lead to; 0
+// sets no limit.
 func (s *Session) SetMaxTurns(n int) { s.maxTurns = n }
 
 // SetRedactor sets the function that removes secrets from tool output.
@@ -554,7 +559,7 @@ type turn struct {
 func (t *turn) run(ctx context.Context) (Result, error) {
 	var res Result
 	for step := 1; ; step++ {
-		if step > t.s.maxTurns {
+		if t.s.maxTurns > 0 && step > t.s.maxTurns {
 			res.Stopped = fmt.Sprintf("the message led to %d model requests, the limit (max_turns in the config). "+
 				"Nothing is lost: send \"continue\" to carry on", t.s.maxTurns)
 			return res, nil

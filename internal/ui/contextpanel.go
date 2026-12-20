@@ -103,6 +103,13 @@ func (c *contextSetup) build() {
 			}
 		}
 	}
+	// Two sizes that round to the same words are told apart: a 1M set by
+	// hand next to a server's 1,048,576 reads 1M and 1.05M.
+	for i := 1; i < len(stops); i++ {
+		if stops[i].name == stops[i-1].name {
+			stops[i-1].name, stops[i].name = exactTokens(stops[i-1].tokens), exactTokens(stops[i].tokens)
+		}
+	}
 	nowName := "unknown"
 	if c.window > 0 {
 		nowName = kTokens(c.window)
@@ -110,6 +117,19 @@ func (c *contextSetup) build() {
 	c.size = &effortSlider{title: "Context size", stops: stops, pos: pos, now: now, nowName: nowName, bare: true}
 	c.buildAuto(0)
 	c.focusOn(c.focus)
+}
+
+// exactTokens is kTokens with the digits that tell two close sizes apart:
+// 1.05M, 262.1k.
+func exactTokens(n int) string {
+	trim := func(s string) string { return strings.TrimSuffix(strings.TrimRight(s, "0"), ".") }
+	switch {
+	case n >= 1_000_000:
+		return trim(fmt.Sprintf("%.2f", float64(n)/1_000_000)) + "M"
+	case n >= 10000:
+		return trim(fmt.Sprintf("%.1f", float64(n)/1000)) + "k"
+	}
+	return kTokens(n)
 }
 
 // buildAuto makes the auto-compaction slider for the size chosen. from is
@@ -202,6 +222,13 @@ func (c *contextSetup) header(t Terminal, frame, width int) [][]span {
 		use = fmt.Sprintf("%s of %s tokens (%d%%)", kTokens(c.used), kTokens(w), c.used*100/w)
 	}
 	rows = append(rows, []span{label("in use"), plain(use)})
+	return append(rows, c.serverRows(frame, width)...)
+}
+
+// serverRows say what the server said about the model's context, or that
+// it is being asked.
+func (c *contextSetup) serverRows(frame, width int) [][]span {
+	label := func(s string) span { return grayed(fmt.Sprintf(" %-11s ", s)) }
 	server := []span{label("the server")}
 	switch {
 	case c.loading:
@@ -222,8 +249,7 @@ func (c *contextSetup) header(t Terminal, frame, width int) [][]span {
 	default:
 		server = append(server, grayed("doesn't say how much context the model has"))
 	}
-	rows = append(rows, wrap(server, width, nil, []span{plain(strings.Repeat(" ", 13))})...)
-	return rows
+	return wrap(server, width, nil, []span{plain(strings.Repeat(" ", 13))})
 }
 
 const contextHints = "↑ ↓ switch · ← → choose · Enter save for this model · s this session only · Esc cancel"

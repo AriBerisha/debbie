@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"strconv"
 	"strings"
 	"time"
 
@@ -2038,12 +2039,15 @@ func (f *fullscreen) providerPicker() {
 			sel = i
 		}
 	}
-	options = append(options, "Add a provider: set one up, step by step", "Close")
+	options = append(options, "Add a provider: set one up, step by step",
+		"Agents: pick what they run on · now "+workersOn(f.opts.Providers), "Close")
 	f.openPanel(&choicePanel{title: []span{styled("Which provider?", look{bold: true})}, options: options, sel: sel,
 		chosen: func(f *fullscreen, i int) {
 			switch {
 			case i == len(names):
 				f.post(func() { f.providerCommand("add") }) // once the panel is closed
+			case i == len(names)+1:
+				f.post(f.workersPicker)
 			case i > len(names): // closed
 			case names[i] == f.opts.Status.Provider:
 				f.flash("already using " + names[i])
@@ -2073,6 +2077,7 @@ func (f *fullscreen) suspend(run func()) {
 // optionRows draws a list of options, the chosen one marked.
 func optionRows(f *fullscreen, options []string, sel, width int) [][]span {
 	var rows [][]span
+	digits := len(strconv.Itoa(len(options))) // ten options and more keep their texts in line
 	for i, o := range options {
 		l := look{}
 		mark := "   "
@@ -2080,7 +2085,8 @@ func optionRows(f *fullscreen, options []string, sel, width int) [][]span {
 			l = look{fg: inkCyan, bold: true}
 			mark = " " + f.term.sym().pointer + " "
 		}
-		rows = append(rows, wrap([]span{styled(fmt.Sprintf("%s%d. ", mark, i+1), l), styled(o, l)}, width, nil, []span{plain("      ")})...)
+		rows = append(rows, wrap([]span{styled(fmt.Sprintf("%s%*d. ", mark, digits, i+1), l), styled(o, l)}, width, nil,
+			[]span{plain(strings.Repeat(" ", 5+digits))})...)
 	}
 	return rows
 }

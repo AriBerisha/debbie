@@ -5,11 +5,13 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"time"
 
 	"debbie/internal/agent"
 	"debbie/internal/config"
 	"debbie/internal/effort"
 	"debbie/internal/prompt"
+	"debbie/internal/provider"
 )
 
 // cloudParallel is how many agents run at once on a cloud provider, which
@@ -48,14 +50,19 @@ func (w *Workers) Current() (agent.Workers, error) {
 		out.Parallel = parallelFor(w.active().Provider.Preset, sc.MaxParallel)
 		return out, nil
 	}
-	conn, err := w.connect(sc)
+	conn, kept, err := w.connect(sc)
 	if err != nil {
 		return agent.Workers{}, err
 	}
 	out.Provider, out.MaxTokens = conn.Adapter, conn.Provider.MaxOutputTokens
+	// The size set for the agents' model, as the config has it now, comes
+	// before what the server said when they connected.
 	out.ContextWindow = conn.ContextWindow
+	if kept > 0 {
+		out.ContextWindow = kept
+	}
 	out.Vision = conn.Provider.Vision
-	out.CompactAt = agent.AutoCompactAt(agent.DefaultAutoCompact, conn.ContextWindow)
+	out.CompactAt = agent.AutoCompactAt(agent.DefaultAutoCompact, out.ContextWindow)
 	out.Parallel = parallelFor(conn.Provider.Preset, sc.MaxParallel)
 	return out, nil
 }
@@ -83,7 +90,10 @@ func (w *Workers) Note() string {
 	return prompt.AgentsNote(on, parallelFor(p.Preset, sc.MaxParallel), p.Vision)
 }
 
-func (w *Workers) connect(sc config.Subagents) (*Conn, error) {
+// connect returns the connection of the agents' provider, with their model,
+// and the context size the config keeps for that model: 0 when it keeps
+// none, and the server's word counts.
+func (w *Workers) connect(sc config.Subagents) (conn *Conn, kept int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	name, model := sc.Provider, sc.Model
@@ -93,22 +103,27 @@ func (w *Workers) connect(sc config.Subagents) (*Conn, error) {
 		active := w.active()
 		name, p = active.Name, active.Provider
 	case w.cfg.Providers[name] == nil:
-		return nil, fmt.Errorf("subagents.provider names %q, which isn't a configured provider", name)
+		return nil, 0, fmt.Errorf("subagents.provider names %q, which isn't a configured provider", name)
 	default:
 		p = *w.cfg.Providers[name]
 	}
-	if model != "" {
-		p.Model = model
+	// Another model than the provider's own has its own context size, not
+	// the provider's.
+	p = p.WithModel(model)
+	if q := w.cfg.Providers[name]; q != nil {
+		// The config has the size kept for the model as it is now; the
+		// conversation's connection, as it was when the session connected.
+		p.ContextWindow = q.KeptContext(p.Model)
 	}
 	if key := name + "\x00" + p.Model; w.conn == nil || w.key != key {
 		conn, err := Connect(context.Background(), name, p, w.getenv)
 		if err != nil {
-			return nil, err
+			return nil, 0, err
 		}
 		w.secret(conn.APIKey)
 		w.conn, w.key = conn, key
 	}
-	return w.conn, nil
+	return w.conn, p.ContextWindow, nil
 }
 
 // parallelFor is how many agents run at once on a provider of a preset.
@@ -123,6 +138,14 @@ func parallelFor(preset string, configured int) int {
 // conversation's; a model, or "" for that provider's own; and how hard they
 // reason, or effort.Default for the conversation's at most medium.
 func (m *Manager) SetWorkers(name, model string, level effort.Level) error {
+	return m.SetWorkersContext(name, model, level, 0)
+}
+
+// SetWorkersContext saves what SetWorkers does and, in the same save, the
+// context size of the agents' model on their provider, as SetContext does;
+// 0 leaves the size as it is. It is what the picker of /provider workers
+// saves: all of the choice, or none of it.
+func (m *Manager) SetWorkersContext(name, model string, level effort.Level, contextWindow int) error {
 	if name != "" {
 		if err := m.exists(name); err != nil {
 			return err
@@ -131,7 +154,53 @@ func (m *Manager) SetWorkers(name, model string, level effort.Level) error {
 	if level == effort.UltraWorkflow {
 		return errors.New("ultraworkflow is for the conversation, not for its agents")
 	}
+	if contextWindow != 0 {
+		if name == "" {
+			return errors.New("a context size is set for a model of a provider: name the provider the agents run on")
+		}
+		if contextWindow < MinContextWindow {
+			return fmt.Errorf("a context size is at least %d tokens", MinContextWindow)
+		}
+	}
 	return m.change(func(c *config.Config) {
 		c.Subagents.Provider, c.Subagents.Model, c.Subagents.Effort = name, model, string(level)
+		if contextWindow != 0 {
+			setContext(c, name, model, contextWindow, nil)
+		}
 	})
+}
+
+// Models lists the models a configured provider's server offers, whether
+// the session uses the provider or not: for choosing what agents run on.
+func (m *Manager) Models(ctx context.Context, name string) ([]provider.ModelInfo, error) {
+	if err := m.exists(name); err != nil {
+		return nil, err
+	}
+	prov := *m.Config.Providers[name]
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if prov.Adapter == config.AdapterAnthropic {
+		return claudeModels(ctx, &prov, m.keyOf(&prov))
+	}
+	a, err := provider.NewOpenAI(name, &prov, m.keyOf(&prov))
+	if err != nil {
+		return nil, err
+	}
+	return a.Models(ctx)
+}
+
+// AskModel asks a configured provider's server about one of its models, ""
+// for the provider's own: how much context it has there (ServerContext) and
+// the reasoning-effort levels it takes, nil when the server doesn't say. It
+// loads no model.
+func (m *Manager) AskModel(ctx context.Context, name, model string) (ContextReport, []effort.Level, error) {
+	if err := m.exists(name); err != nil {
+		return ContextReport{}, nil, err
+	}
+	conn, err := Connect(ctx, name, m.Config.Providers[name].WithModel(model), m.Getenv)
+	if err != nil {
+		return ContextReport{}, nil, err
+	}
+	report, err := conn.ServerContext(ctx)
+	return report, conn.EffortLevels, err
 }

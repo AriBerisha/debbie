@@ -69,6 +69,9 @@ type effortSlider struct {
 	// bare drops the sparkles and the keys, for a slider that shares a
 	// panel with another (/context); blur marks the one without the keys.
 	bare, blur bool
+	// keys stands in for the line that says which keys do what, where Enter
+	// and Esc do something else than save and cancel.
+	keys string
 }
 
 func newEffortSlider(levels []effort.Level, current effort.Level) *effortSlider {
@@ -393,6 +396,9 @@ func (s *effortSlider) rows(t Terminal, frame, cols int) [][]span {
 	hints := "← → choose · Enter save · s this session only · Esc cancel"
 	if utf8.RuneCountInString(hints) > room {
 		hints = "← → · Enter save · s session · Esc"
+	}
+	if s.keys != "" {
+		hints = s.keys
 	}
 	return [][]span{
 		title,

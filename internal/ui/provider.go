@@ -12,7 +12,7 @@ import (
 )
 
 // providerUsage lists the /provider subcommands (SPEC §6).
-const providerUsage = "/provider list | add | edit <name> | test [name] | trust [name] | use <name> | default <name> | remove <name> | workers [provider [model] [effort] | off]"
+const providerUsage = "/provider list | add | edit <name> | test [name] | trust [name] | use <name> | default <name> | remove <name> | workers [provider [model] [effort] | off]; workers alone picks what agents run on"
 
 // said is a line a /provider subcommand said. The fullscreen UI shows them
 // once it is back from line mode, where the subcommands ask their
@@ -176,17 +176,22 @@ func (c *chat) providerPicker(ctx context.Context, out *recorder) error {
 			ch.Default = i
 		}
 	}
-	ch.Options = append(ch.Options, setup.Option{Label: "Add a provider", Detail: "set one up, step by step", Key: "add"})
+	ch.Options = append(ch.Options, setup.Option{Label: "Add a provider", Detail: "set one up, step by step", Key: "add"},
+		setup.Option{Label: "Agents", Detail: "pick what they run on · now " + workersOn(m), Key: "workers"})
 	i, _, err := c.Choose(ch)
 	if err != nil {
 		return err
 	}
-	if i == len(names) {
+	switch i {
+	case len(names):
 		added, err := m.Add(ctx, out)
 		if err != nil {
 			return err
 		}
 		return c.useProvider(ctx, added, out)
+	case len(names) + 1:
+		c.workersPicker()
+		return nil
 	}
 	if names[i] == c.opts.Status.Provider {
 		out.tell("Already using "+names[i]+".", inkGray)

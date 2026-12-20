@@ -448,8 +448,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		ServerContext: func(ctx context.Context) (setup.ContextReport, error) {
 			return active.ServerContext(ctx)
 		},
-		Notices:  notices,
-		Warnings: warnings,
+		ProviderModels: manager.Models,
+		ModelInfo:      manager.AskModel,
+		Notices:        notices,
+		Warnings:       warnings,
 		// yolo from a flag is confirmed at the prompt; piped input can't
 		// answer, so there the flag counts as the confirmation.
 		ConfirmYolo:  mode == config.ApprovalYolo && term.Interactive,

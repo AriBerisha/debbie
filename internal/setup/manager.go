@@ -360,35 +360,39 @@ func (m *Manager) SetContext(name, model string, contextWindow int, autoCompact 
 	if contextWindow < MinContextWindow {
 		return fmt.Errorf("a context size is at least %d tokens", MinContextWindow)
 	}
-	return m.change(func(cfg *config.Config) {
-		p := *cfg.Providers[name]
-		var auto *int
-		if autoCompact != nil {
-			n := *autoCompact
-			auto = &n
+	return m.change(func(cfg *config.Config) { setContext(cfg, name, model, contextWindow, autoCompact) })
+}
+
+// setContext puts the context size of one of a provider's models into cfg,
+// which is a copy being changed (Manager.change).
+func setContext(cfg *config.Config, name, model string, contextWindow int, autoCompact *int) {
+	p := *cfg.Providers[name]
+	var auto *int
+	if autoCompact != nil {
+		n := *autoCompact
+		auto = &n
+	}
+	if model == p.Model || model == "" {
+		p.ContextWindow = contextWindow
+		if p.MaxOutputTokens >= contextWindow {
+			p.MaxOutputTokens = 0 // the model's own limit
 		}
-		if model == p.Model || model == "" {
-			p.ContextWindow = contextWindow
-			if p.MaxOutputTokens >= contextWindow {
-				p.MaxOutputTokens = 0 // the model's own limit
-			}
-			if auto != nil {
-				p.AutoCompactTokens = auto
-			}
-		} else {
-			p.Models = maps.Clone(p.Models)
-			if p.Models == nil {
-				p.Models = map[string]config.ModelSettings{}
-			}
-			ms := p.Models[model]
-			ms.ContextWindow = contextWindow
-			if auto != nil {
-				ms.AutoCompactTokens = auto
-			}
-			p.Models[model] = ms
+		if auto != nil {
+			p.AutoCompactTokens = auto
 		}
-		cfg.Providers[name] = &p
-	})
+	} else {
+		p.Models = maps.Clone(p.Models)
+		if p.Models == nil {
+			p.Models = map[string]config.ModelSettings{}
+		}
+		ms := p.Models[model]
+		ms.ContextWindow = contextWindow
+		if auto != nil {
+			ms.AutoCompactTokens = auto
+		}
+		p.Models[model] = ms
+	}
+	cfg.Providers[name] = &p
 }
 
 // MinContextWindow is the smallest context size a model may be given.

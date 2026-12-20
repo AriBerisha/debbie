@@ -94,7 +94,7 @@ type Config struct {
 	// name (mcp.go).
 	MCPServers map[string]*MCPServer `json:"mcp_servers,omitempty"`
 	// MaxTurns is how many model requests one message may lead to before
-	// the turn stops (SPEC §7); leaving it out means 100.
+	// the turn stops (SPEC §7); leaving it out means no limit.
 	MaxTurns int `json:"max_turns,omitempty"`
 	// Prices are the user's prices per million tokens, by model ID (or the
 	// start of one), over the built-in list prices for Claude
@@ -206,6 +206,21 @@ func (p *Provider) KeptContext(model string) int {
 		return p.ContextWindow
 	}
 	return p.Models[model].ContextWindow
+}
+
+// WithModel returns the provider asking for another of its models, as agents
+// may (subagents.model): with the context size kept for that model, or none,
+// for the server to say. The size of the model it is set to is that
+// model's. "" and its own model return it as it is.
+func (p Provider) WithModel(model string) Provider {
+	if model == "" || model == p.Model {
+		return p
+	}
+	p.ContextWindow, p.Model = p.KeptContext(model), model
+	if p.ContextWindow > 0 && p.MaxOutputTokens >= p.ContextWindow {
+		p.MaxOutputTokens = 0 // the model's own limit
+	}
+	return p
 }
 
 // ProviderOptions tune requests to one provider.
