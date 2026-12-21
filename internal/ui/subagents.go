@@ -349,6 +349,11 @@ func (f *fullscreen) tellSubagent(v *subagentView, text string) {
 	}
 	v.tr.add(&userBlock{text: text, attached: []attached{{text: note, ok: true}}})
 	if v.state.Agent != nil {
+		if v.state.Done {
+			// Reserve its place immediately, before the async worker
+			// reports back, so it can be stopped while waiting for a slot.
+			v.state.Done, v.state.Waiting, v.state.Started = false, true, time.Time{}
+		}
 		v.state.Agent.Tell(text)
 	}
 }

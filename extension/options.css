@@ -36,7 +36,7 @@ h2 { font-size: 15.5px; }
   display: grid;
   place-items: center;
   background: var(--deep);
-  color: #cdeee8;
+  color: var(--on-fill);
   font-weight: 700;
   text-transform: uppercase;
 }
@@ -59,7 +59,7 @@ button.remove:hover { color: var(--danger); border-color: var(--danger); }
   font-size: 13.5px;
 }
 .confirm-buttons { display: flex; gap: 8px; flex: none; }
-button.danger { background: var(--danger); color: #fff; }
+button.danger { background: var(--danger); color: var(--on-fill); }
 button.danger:hover { filter: brightness(1.1); }
 
 .add { display: flex; gap: 8px; }

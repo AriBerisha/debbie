@@ -56,10 +56,10 @@ func (EditFile) Prepare(_ context.Context, env *Env, args Args) (*Call, error) {
 		if old == repl {
 			return nil, errors.New("old_string and new_string are identical, so there is nothing to change")
 		}
-		if err := env.Files.CheckUnchanged(abs, shown); err != nil {
+		if f, before, err = readText(abs, shown); err != nil {
 			return nil, err
 		}
-		if f, before, err = readText(abs, shown); err != nil {
+		if err := env.Files.checkContent(abs, shown, before); err != nil {
 			return nil, err
 		}
 		oldText = f.text
@@ -92,6 +92,7 @@ func (EditFile) Prepare(_ context.Context, env *Env, args Args) (*Call, error) {
 	}
 	added, removed := DiffStats(diff)
 	call := &Call{
+		File:       shown,
 		Kind:       Edit,
 		Summary:    fmt.Sprintf("edit %s (+%d -%d)", shown, added, removed),
 		Preview:    diff,
@@ -101,14 +102,10 @@ func (EditFile) Prepare(_ context.Context, env *Env, args Args) (*Call, error) {
 		outsideWrite(call, abs)
 	}
 	data := f.encode(newText)
-	call.Run = func(context.Context) (Result, error) {
-		if err := unchangedSince(abs, shown, before); err != nil {
+	call.Run = func(ctx context.Context) (Result, error) {
+		if err := env.commitChange(ctx, abs, shown, before, data); err != nil {
 			return Result{}, err
 		}
-		if err := writeFile(abs, data); err != nil {
-			return Result{}, err
-		}
-		env.Files.Record(abs, data)
 		verb := "updated"
 		if before == nil {
 			verb = "created"

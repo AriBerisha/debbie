@@ -95,6 +95,17 @@ func NewAnthropic(name string, p *config.Provider, apiKey string) (*Anthropic, e
 // Model returns the model that requests ask for.
 func (a *Anthropic) Model() string { return a.model }
 
+// Snapshot shares the transport but keeps model changes in one conversation.
+func (a *Anthropic) Snapshot() *Anthropic {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return &Anthropic{
+		name: a.name, client: a.client, baseURL: a.baseURL, model: a.model, apiKey: a.apiKey,
+		keyEnv: a.keyEnv, official: a.official, workspace: a.workspace, maxTokens: a.maxTokens,
+		extraBody: a.extraBody, streamIdle: a.streamIdle, redactor: a.redactor, caps: a.caps,
+	}
+}
+
 // SetModel changes the model that requests ask for.
 func (a *Anthropic) SetModel(model string) {
 	a.mu.Lock()
@@ -985,6 +996,7 @@ func (s *anthropicStream) readWhole() {
 		return
 	}
 	var msg struct {
+		Type        string            `json:"type"`
 		Content     []json.RawMessage `json:"content"`
 		StopReason  string            `json:"stop_reason"`
 		StopDetails *struct {
@@ -994,6 +1006,10 @@ func (s *anthropicStream) readWhole() {
 	}
 	if err := json.Unmarshal(data, &msg); err != nil {
 		s.fail(fmt.Errorf("malformed response: %v", err))
+		return
+	}
+	if msg.Type == "error" { // a proxy may send one with HTTP 200
+		s.fail(s.handle(sseEvent{Data: string(data)}))
 		return
 	}
 	for i, raw := range msg.Content {

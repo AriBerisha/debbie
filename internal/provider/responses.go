@@ -268,7 +268,7 @@ func (o *OpenAI) responsesBody(req Request, summary bool) ([]byte, error) {
 func (o *OpenAI) streamResponses(ctx context.Context, req Request) (Stream, error) {
 	summary := o.summaries()
 	s, err := o.postResponses(ctx, req, summary)
-	if err == nil || !summary || !refusedRequest(err) {
+	if err == nil || !summary || !RefusedRequest(err) {
 		return s, err
 	}
 	s, err = o.postResponses(ctx, req, false)
@@ -281,9 +281,9 @@ func (o *OpenAI) streamResponses(ctx context.Context, req Request) (Stream, erro
 	return s, nil
 }
 
-// refusedRequest reports whether the server rejected a request as
+// RefusedRequest reports whether the server rejected a request as
 // malformed: a 4xx other than a refused key or a rate limit.
-func refusedRequest(err error) bool {
+func RefusedRequest(err error) bool {
 	var api *APIError
 	return errors.As(err, &api) && api.Status >= 400 && api.Status < 500 &&
 		api.Status != http.StatusUnauthorized && api.Status != http.StatusForbidden && api.Status != http.StatusTooManyRequests

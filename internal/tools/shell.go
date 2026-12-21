@@ -237,14 +237,8 @@ func (t ShellTool) Prepare(_ context.Context, env *Env, args Args) (*Call, error
 		}
 	}
 	timeout := t.Shell.Timeout
-	if args.Has("timeout_seconds") {
-		n := args.Int("timeout_seconds", 0)
-		if n > int(MaxShellTimeout/time.Second) {
-			n = (n + 999) / 1000 // milliseconds, which other agents' shell tools take
-		}
-		if n > 0 {
-			timeout = min(time.Duration(n)*time.Second, MaxShellTimeout)
-		}
+	if n := args.Int("timeout_seconds", 0); n > 0 {
+		timeout = shellTimeout(n)
 	}
 
 	summary := "shell " + oneLine(command, 100)
@@ -311,15 +305,22 @@ func commandOnlyLooks(command string) bool {
 	return !commandActs.MatchString(command) && !commandRedirects.MatchString(commandNoFile.ReplaceAllString(command, ""))
 }
 
+// shellTimeout is how long a command may run when the model asks for n
+// seconds. From 10,000 up it means milliseconds, which other agents' shell
+// tools take; below, more than the maximum is the maximum.
+func shellTimeout(n int) time.Duration {
+	if n >= 10_000 {
+		n = (n + 999) / 1000
+	}
+	return min(time.Duration(n)*time.Second, MaxShellTimeout)
+}
+
 // oneLine shortens text to its first line and at most n characters.
 func oneLine(s string, n int) string {
 	first, rest, more := strings.Cut(strings.TrimSpace(s), "\n")
 	first = strings.TrimRight(first, "\r")
-	if utf8.RuneCountInString(first) > n {
-		return firstRunes(first, n) + "…"
+	if cut := Clip(first, n, "…"); cut != first || !more || strings.TrimSpace(rest) == "" {
+		return cut
 	}
-	if more && strings.TrimSpace(rest) != "" {
-		return first + " …"
-	}
-	return first
+	return first + " …"
 }

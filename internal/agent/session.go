@@ -70,9 +70,8 @@ type Session struct {
 	allowed  map[string]bool // what the user allowed for the session, by session key
 	maxTurns int
 	redact   func(string) string
-	callIDs  map[string]bool // tool call IDs in use
-	recorder Recorder        // keeps the conversation as it changes; nil for none
-	ledger   *Ledger         // adds up what the session spends; nil for none
+	recorder Recorder // keeps the conversation as it changes; nil for none
+	ledger   *Ledger  // adds up what the session spends; nil for none
 
 	interjections []string // the user's messages for the turn under way; guarded by mu
 
@@ -83,12 +82,19 @@ type Session struct {
 
 	vision    func() bool   // whether the model sees images; nil says yes
 	agentNote func() string // says what agents run on; nil for no note
-	noteSaid  string        // what the model was last told of that; guarded by mu
+	told      told          // guarded by mu
 
 	noStall   bool     // this session may read as long as it needs: a subagent
-	pushSaid  bool     // the model was last told that ultraworkflow is on; guarded by mu
 	reports   []string // what background agents reported, for the model; guarded by mu
+	held      int      // how many of them a turn of their own failed to send; guarded by mu
 	reportGen int      // the conversation background agents report to; guarded by mu
+}
+
+// told is what the hidden notes in the conversation last told the model
+// (userMessage).
+type told struct {
+	agents        string // what agents run on
+	ultraworkflow bool   // that it is on
 }
 
 // Interject passes a message from the user to the turn under way, which
@@ -134,22 +140,17 @@ func (s *Session) takeReports() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	out := s.reports
-	s.reports = nil
+	s.reports, s.held = nil, 0
 	return out
 }
 
-// PendingReports says how many reports of background agents wait for the
-// model.
+// PendingReports says how many reports of background agents wait for a
+// turn of their own (SendReports). One that such a turn failed to send
+// waits for the next turn to end instead, or the next report.
 func (s *Session) PendingReports() int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return len(s.reports)
-}
-
-// ReportsMessage returns what background agents reported, as a message
-// that starts a turn, and forgets it; "" when there is nothing.
-func (s *Session) ReportsMessage() string {
-	return strings.Join(s.takeReports(), "\n\n")
+	return len(s.reports) - s.held
 }
 
 // generation is the conversation background agents started now report to.
@@ -164,7 +165,7 @@ func (s *Session) forgetReports() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.reportGen++
-	s.reports = nil
+	s.reports, s.held = nil, 0
 }
 
 // New starts a conversation. maxTokens limits each reply; 0 leaves the
@@ -178,7 +179,6 @@ func New(p provider.Provider, system string, maxTokens int) *Session {
 		allowed:   map[string]bool{},
 		maxTurns:  DefaultMaxTurns,
 		redact:    func(s string) string { return s },
-		callIDs:   map[string]bool{},
 	}
 }
 
@@ -252,7 +252,9 @@ func (s *Session) Tainted() bool {
 	return s.tainted
 }
 
-func (s *Session) taint() {
+// Taint notes that what a web page or an MCP server wrote is in the
+// conversation.
+func (s *Session) Taint() {
 	s.mu.Lock()
 	s.tainted = true
 	s.mu.Unlock()
@@ -321,34 +323,30 @@ func (s *Session) SetRecorder(r Recorder) { s.recorder = r }
 // recorded; web content in it taints the session as it did then.
 func (s *Session) Resume(history []provider.Message, tainted bool) {
 	s.mu.Lock()
-	s.history, s.tainted = history, tainted
-	s.pushSaid, s.noteSaid = false, ""
-	s.mu.Unlock()
-	s.forgetReports()
-	clear(s.callIDs)
+	s.history, s.tainted, s.told = history, tainted, told{}
 	for _, m := range history {
 		for _, p := range m.Parts {
-			if p.ToolCall != nil {
-				s.callIDs[p.ToolCall.ID] = true
+			if !p.Hidden {
+				continue
 			}
-			if p.Hidden {
-				s.mu.Lock()
-				if text := strings.TrimSpace(p.Text); text == prompt.UltraWorkflow() || text == prompt.UltraWorkflowOff() {
-					s.pushSaid = text == prompt.UltraWorkflow()
-				}
-				s.mu.Unlock()
+			switch strings.TrimSpace(p.Text) {
+			case prompt.UltraWorkflow():
+				s.told.ultraworkflow = true
+			case prompt.UltraWorkflowOff():
+				s.told.ultraworkflow = false
 			}
 		}
 	}
+	s.mu.Unlock()
+	s.forgetReports()
 }
 
 // Reset forgets the conversation, and with it any web content. What the
 // user allowed for the session stays allowed.
 func (s *Session) Reset() {
 	s.setHistory(nil, true)
-	clear(s.callIDs)
 	s.mu.Lock()
-	s.tainted, s.pushSaid, s.noteSaid = false, false, ""
+	s.tainted, s.told = false, told{}
 	s.mu.Unlock()
 	s.forgetReports()
 }
@@ -419,12 +417,12 @@ func (s *Session) userMessage(text string) provider.Message {
 	if s.tools != nil {
 		_, hasTask = s.tools.Lookup("task")
 	}
-	if hasTask && agents != s.noteSaid {
-		s.noteSaid = agents
+	if hasTask && agents != s.told.agents {
+		s.told.agents = agents
 		note(agents)
 	}
-	if on := s.effort == effort.UltraWorkflow && hasTask; on != s.pushSaid {
-		s.pushSaid = on
+	if on := s.effort == effort.UltraWorkflow && hasTask; on != s.told.ultraworkflow {
+		s.told.ultraworkflow = on
 		if on {
 			note(prompt.UltraWorkflow())
 		} else {
@@ -519,15 +517,52 @@ var (
 // result. A turn that failed before the model said anything leaves the
 // history unchanged, so the user can simply send the message again.
 func (s *Session) Send(ctx context.Context, text string, host Host) (Result, error) {
+	res, _, err := s.send(ctx, text, host)
+	return res, err
+}
+
+// SendReports runs a turn with what background agents reported as the
+// message. If the turn fails before the model says anything, the reports
+// wait for the next one.
+func (s *Session) SendReports(ctx context.Context, host Host) (Result, error) {
+	gen, reports := s.generation(), s.takeReports()
+	if len(reports) == 0 {
+		return Result{}, nil
+	}
+	res, kept, err := s.send(ctx, strings.Join(reports, "\n\n"), host)
+	if !kept {
+		s.mu.Lock()
+		if gen == s.reportGen {
+			s.reports = append(reports, s.reports...)
+			s.held = len(s.reports)
+		}
+		s.mu.Unlock()
+	}
+	return res, err
+}
+
+// send is Send, and says whether the message was kept in the history.
+func (s *Session) send(ctx context.Context, text string, host Host) (res Result, kept bool, err error) {
+	s.mu.Lock()
+	before := s.told
+	s.mu.Unlock()
 	t := &turn{s: s, host: host, msgs: append(slices.Clip(s.History()), s.userMessage(text))}
-	res, err := t.run(ctx)
+	res, err = t.run(ctx)
 	// A message interrupted before the model said anything stays: what the
 	// user sends next, such as "continue", makes no sense without it. After
 	// an error the user sends it again.
-	if t.produced || ctx.Err() != nil {
+	kept = t.produced || ctx.Err() != nil
+	if kept {
 		s.setHistory(t.msgs, false)
 	}
-	return res, err
+	s.mu.Lock()
+	if kept {
+		s.held = 0
+	} else {
+		s.told = before // the notes went with the message
+	}
+	s.mu.Unlock()
+	return res, kept, err
 }
 
 // turn is the state of one Send.
@@ -722,7 +757,7 @@ func (t *turn) reply(ctx context.Context) (reply, error) {
 				r.calls = append(r.calls, c)
 			}
 		}
-		t.s.assignIDs(r.calls)
+		assignIDs(r.calls, t.msgs)
 		for _, pc := range pieces {
 			if pc.call < 0 {
 				r.parts = append(r.parts, pc.part)
@@ -910,14 +945,22 @@ func (t *turn) tell(note string) {
 	t.msgs = msgs
 }
 
-// assignIDs gives calls without an ID, or with one already in use, a new
-// one: results are matched to calls by ID.
-func (s *Session) assignIDs(calls []provider.ToolCall) {
+// assignIDs gives calls without an ID, or with one a call in msgs has, a
+// new one: results are matched to calls by ID.
+func assignIDs(calls []provider.ToolCall, msgs []provider.Message) {
+	used := map[string]bool{}
+	for _, m := range msgs {
+		for _, p := range m.Parts {
+			if p.ToolCall != nil {
+				used[p.ToolCall.ID] = true
+			}
+		}
+	}
 	for i := range calls {
-		for n := len(s.callIDs); calls[i].ID == "" || s.callIDs[calls[i].ID]; n++ {
+		for n := len(used); calls[i].ID == "" || used[calls[i].ID]; n++ {
 			calls[i].ID = fmt.Sprintf("call_%d", n)
 		}
-		s.callIDs[calls[i].ID] = true
+		used[calls[i].ID] = true
 	}
 }
 
@@ -1159,6 +1202,9 @@ func (t *turn) prepare(ctx context.Context, c provider.ToolCall) (p *prepared, c
 		return nil, run.Error, true, ""
 	}
 	run.Summary, run.Preview, run.Outside = s.redact(call.Summary), s.redact(call.Preview), call.Outside
+	if len(call.Outside) == 0 && call.File != "" {
+		run.File = s.redact(call.File)
+	}
 	run.Question, run.SessionFor = call.Ask, call.SessionFor
 	run.Tainted = call.Ask == "" && s.taintAsks(call.Kind)
 
@@ -1223,7 +1269,7 @@ func (t *turn) exec(ctx context.Context, p *prepared, hostMu *sync.Mutex) outcom
 		images = out.Images
 	}
 	if out.Tainted {
-		s.taint()
+		s.Taint()
 	}
 	run.Output = content
 	if hostMu != nil {

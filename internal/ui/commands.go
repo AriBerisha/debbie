@@ -56,6 +56,13 @@ var commandList = []command{
 			{"default", "the provider sessions start with", true}, {"remove", "remove a provider", true},
 			{"workers", "what agents run on: alone, pick a provider, a model, its context and an effort; or name them; or off", true}}},
 	{name: "/quit", about: "leave (or ctrl+c twice, or ctrl+d)"},
+	{name: "/rc", args: "[cozy|dark|plain|status|off|otp|url|--bind|--port]", about: "control this session from a browser: on this computer, and on the networks you tick",
+		subs: []subcommand{{"cozy", "pair with the mint theme", false}, {"dark", "pair with the deep teal theme", false},
+			{"plain", "pair with the compact theme", false}, {"status", "show remote control and authenticator status", false},
+			{"off", "disconnect the browser and stop listening", false}, {"otp", "set up or manage an authenticator", true},
+			{"otp edit", "replace your authenticator", false}, {"otp remove", "remove your authenticator", false},
+			{"url", "make pairing links for the HTTPS address of your own tunnel or proxy; off forgets it", true},
+			{"--bind", "tick one of this computer's addresses, or all", true}, {"--port", "the port to listen on", true}}},
 	{name: "/resume", args: "[text | rename <name>]", about: "go back to an earlier conversation in this folder, or name this one",
 		subs: []subcommand{{"rename", "name this conversation, for /resume", true}}},
 	{name: "/skill", args: "[enable|disable|info] <name>", about: "list skills, enable or disable one, or show its details; /skill alone lists them",
@@ -78,6 +85,7 @@ type commandUI interface {
 	say(text string)
 	warn(text string)
 	quit()
+	remoteControl(arg string)
 	clearConversation()
 	help()
 	helpTools()
@@ -123,6 +131,8 @@ func runCommand(u commandUI, cmd string) {
 	switch name {
 	case "/quit":
 		u.quit()
+	case "/rc":
+		u.remoteControl(arg)
 	case "/clear":
 		u.clearConversation()
 	case "/help":
@@ -389,6 +399,24 @@ func (l *lineCommands) options() *ChatOptions { return &l.c.opts }
 func (l *lineCommands) say(text string)       { l.c.r.println(text) }
 func (l *lineCommands) warn(text string)      { l.c.r.println(l.c.st.yellow(text)) }
 func (l *lineCommands) quit()                 { l.quitting = true }
+func (l *lineCommands) remoteControl(arg string) {
+	c := l.c
+	if arg == "status" || arg == "off" || arg == "stop" {
+		l.say(c.remoteStatus(nil))
+		return
+	}
+	if c.term.Interactive && c.term.Decorate {
+		// The existing event loop can accept prompts and approvals from
+		// two places without leaving a line read in flight. Continue this
+		// same chat, including the history already loaded in classic mode.
+		c.opts.Resume, c.opts.ConfirmYolo, c.opts.ConfirmWebYolo = "", false, false
+		if _, ok := runScreenCommand(c, strings.TrimSpace("/rc "+arg)); ok {
+			l.quitting = true
+			return
+		}
+	}
+	l.warn("Remote control needs an interactive terminal with fullscreen support.")
+}
 func (l *lineCommands) clearConversation() {
 	l.c.opts.Session.Reset()
 	l.c.lastUsage, l.c.goal = nil, nil
@@ -462,10 +490,11 @@ func (l *lineCommands) prompt(name, arg string) {
 // screenCommands runs the commands in the fullscreen UI.
 type screenCommands struct{ f *fullscreen }
 
-func (s screenCommands) options() *ChatOptions { return &s.f.opts }
-func (s screenCommands) say(text string)       { s.f.say(text, ink{}) }
-func (s screenCommands) warn(text string)      { s.f.say(text, inkYellow) }
-func (s screenCommands) quit()                 { s.f.done = true }
+func (s screenCommands) options() *ChatOptions    { return &s.f.opts }
+func (s screenCommands) say(text string)          { s.f.say(text, ink{}) }
+func (s screenCommands) warn(text string)         { s.f.say(text, inkYellow) }
+func (s screenCommands) quit()                    { s.f.done = true }
+func (s screenCommands) remoteControl(arg string) { s.f.remoteCommand(arg) }
 func (s screenCommands) clearConversation() {
 	f := s.f
 	if f.busy {
@@ -474,8 +503,14 @@ func (s screenCommands) clearConversation() {
 	}
 	f.opts.Session.Reset()
 	f.tr.entries = f.tr.entries[:1]
+	if f.rc != nil {
+		f.rc.aside = nil
+		f.rc.agent = 0
+		f.rc.tuning = remoteTuning{}
+	}
 	f.forgetSubagents()
-	f.lastUsage, f.scroll, f.goal = nil, 0, nil
+	f.lastContext, f.lastUsage = 0, nil
+	f.scroll, f.goal = 0, nil
 	f.scr.redraw()
 }
 func (s screenCommands) help()             { s.f.help() }

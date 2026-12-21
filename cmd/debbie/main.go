@@ -205,7 +205,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		}
 		con.Clear()
 		con.Banner("setting up a model", workspace.Root())
-		con.Say("Welcome to " + app.Name + ". First, connect it to a model: one on your own server, or Claude with an API key.")
+		con.Say("Welcome to " + app.Name + ". First, connect it to a model: one on your own server, or Claude, OpenAI or Gemini with an API key.")
 		con.Say("Your answers are saved in " + path + ".")
 		con.Say("")
 		ctx, stop := con.Interruptible()
@@ -270,31 +270,13 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 	followConfig()
 	manager.Changed = followConfig
-	registry := tools.NewRegistry(
-		tools.ReadFile{}, tools.WriteFile{}, tools.EditFile{},
-		tools.ListDirectory{}, tools.Glob{}, tools.Grep{},
-		tools.ShellTool{Shell: shell},
-	)
+	registry := projectTools(shell)
 
-	env := prompt.CurrentEnv(workspace.Root())
-	env.Shell = shell.Name + " (" + shell.Path + ")"
-	env.Git = redactor.String(tools.GitStatus(context.Background(), workspace.Root(), shell.Env, 50))
-	env.Listing = workspace.TopLevel(100)
-	session := agent.New(conn.Adapter, prompt.System(env, conn.Provider.SystemPromptAppend), conn.Provider.MaxOutputTokens)
-	session.SetTools(registry, &tools.Env{Workspace: workspace, Files: tools.NewFileTracker()})
-	session.SetRedactor(redactor.String)
-	level, _ := effort.Parse(conn.Provider.ReasoningEffort) // validated with the config
-	session.SetEffort(level)
-	session.SetReasoningBudget(conn.Provider.ReasoningBudgetTokens)
-	session.SetMode(mode)
-	if cfg.MaxTurns > 0 {
-		session.SetMaxTurns(cfg.MaxTurns)
-	}
-
-	// Costs (SPEC §12, /cost): every request's usage is added up and priced
-	// from the built-in list and the config's prices; nothing is fetched.
+	// Prices come from the built-in list and the config; nothing is fetched.
 	prices := cost.NewTable(cfg.Prices)
-	session.SetLedger(agent.NewLedger(prices))
+	env := projectEnv(context.Background(), workspace, shell, redactor)
+	session := newSession(conn, cfg, env, registry, workspace, redactor, prices)
+	session.SetMode(mode)
 
 	// Sessions (SPEC §12): the conversation is saved as it goes, for
 	// /resume and --continue, with the configured keys taken out.
@@ -327,9 +309,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	// The task tool's agents (SPEC §10) run on what the config's subagents
 	// section says at the moment: a provider and model of their own,
 	// connected at the first task call that needs them, or the session's.
-	workers := setup.NewWorkers(cfg, os.Getenv, redactor.Add, func() *setup.Conn { return active })
-	registry.Add(agent.NewTaskTool(session, func(full bool) string { return prompt.Subagent(env, full) },
-		workers.Current, cfg.Subagents.MaxTurns))
+	workers := setup.NewWorkers(manager.Snapshot, os.Getenv, redactor.Add, func() *setup.Conn { return active })
+	task := agent.NewTaskTool(session, func(full bool) string { return prompt.Subagent(env, full) },
+		workers.Current, cfg.Subagents.MaxTurns)
+	registry.Add(task)
 	session.SetAgentNote(workers.Note)
 	session.SetVision(func() bool { return active.Provider.Vision })
 	// The desktop's tools (SPEC §8.5): for a model that sees images.
@@ -434,11 +417,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	return ui.Chat(ui.ChatOptions{
-		Session:      session,
+		Session: session,
+		NewCozy: func(ctx context.Context, folder *tools.Workspace) (ui.ChatOptions, error) {
+			return newCozy(ctx, *active, cfg, *shell, folder, redactor, prices, task)
+		},
+		CozyModels:   func() func(context.Context) ([]provider.ModelInfo, error) { return active.Models },
 		MCP:          mcpManager,
 		Files:        workspace,
 		ChildEnv:     func() []string { return shell.Env },
 		Console:      con,
+		Redactor:     redactor,
 		Workspace:    workspace.Root(),
 		EffortLevels: conn.EffortLevels,
 		Providers:    manager,
@@ -472,6 +460,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			Provider:      name,
 			Model:         conn.Provider.Model,
 			ContextWindow: conn.ContextWindow,
+			Reported:      conn.Reported,
 		},
 	})
 }
@@ -542,7 +531,7 @@ func providerCommand(args []string, stdout, stderr io.Writer) int {
 	flags.SetOutput(stderr)
 	var o setup.AddOptions
 	flags.StringVar(&o.Preset, "preset", "", "the kind of server: "+strings.Join(ids, ", "))
-	flags.StringVar(&o.URL, "url", "", "the base URL, such as http://192.168.1.20:8080/v1 (claude, openai and gemini know theirs)")
+	flags.StringVar(&o.URL, "url", "", "the base URL, such as http://192.168.1.20:8080/v1 (the cloud services know theirs)")
 	flags.StringVar(&o.Model, "model", "", "the model (default: the server's only model)")
 	flags.StringVar(&o.Name, "name", "", "a name for the provider (default: <preset>-<host>)")
 	flags.StringVar(&o.APIKeyEnv, "api-key-env", "", "the environment variable that holds the API key")
@@ -556,7 +545,7 @@ func providerCommand(args []string, stdout, stderr io.Writer) int {
 		}
 		return exitConfig
 	}
-	if flags.NArg() > 0 || o.Preset == "" || o.URL == "" {
+	if flags.NArg() > 0 || o.Preset == "" {
 		return usage()
 	}
 	path, err := config.Path(*configFlag)
@@ -622,7 +611,6 @@ func saveHistory(path string, redact func(string) string) func([]string) {
 	}
 }
 
-// autoCompactTokens is the config's auto_compact_tokens, or the default.
 // mcpCommand runs "mcp ...", which changes and checks the MCP servers in
 // the config, as "claude mcp" does (SPEC §22).
 func mcpCommand(args []string, stdout, stderr io.Writer) int {

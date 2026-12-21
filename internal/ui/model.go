@@ -88,7 +88,8 @@ func (f *fullscreen) modelCommand(arg string) {
 		return
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	p := &modelPanel{provider: f.opts.Status.Provider, now: f.opts.Status.Model, filter: []rune(arg), loading: true, cancel: cancel}
+	p := &modelPanel{provider: f.opts.Status.Provider, now: f.opts.Status.Model, loading: true, cancel: cancel}
+	p.filter = []rune(arg)
 	f.openPanel(p)
 	go func() {
 		models, err := f.opts.Models(ctx)
@@ -131,9 +132,11 @@ func (f *fullscreen) switchModel(model string) {
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	f.busy, f.cancel, f.turnStart, f.firstDelta, f.deltas, f.activity = true, cancel, time.Now(), time.Time{}, 0, "Switching to "+model
+	f.beginProviderChange()
 	go func() {
 		conn, warning, err := f.opts.SetModel(ctx, model)
 		f.post(func() {
+			f.changingProvider = false
 			f.busy = false
 			if f.cancel != nil {
 				f.cancel()
@@ -148,9 +151,11 @@ func (f *fullscreen) switchModel(model string) {
 				if warning != "" {
 					f.say("warning: "+warning, inkYellow)
 				}
-				f.opts.Status.Model, f.opts.Status.ContextWindow, f.opts.EffortLevels = conn.Provider.Model, conn.ContextWindow, conn.EffortLevels
-				f.lastUsage = nil
-				note, k := savedModelNote(&f.opts, conn)
+				f.connected(conn)
+				note, k := " in this Cozy session", inkGray
+				if f.rc == nil || f.rc.shutdown == nil {
+					note, k = savedModelNote(&f.opts, conn)
+				}
 				f.refreshBanner()
 				f.tr.add(&noteBlock{spans: []span{plain("Now using " + conn.Provider.Model), inked(note, k)}})
 				f.scroll = 0
@@ -165,6 +170,7 @@ func (f *fullscreen) switchModel(model string) {
 // pick set it lists the models of any provider for something else to take
 // the one chosen: the agents' picker (workers.go).
 type modelPanel struct {
+	finder
 	provider string
 	now      string // the model in use
 	// title stands in for "Models of <provider>", and action for what the
@@ -180,12 +186,6 @@ type modelPanel struct {
 	loading bool
 	err     string
 	cancel  context.CancelFunc // stops the listing
-	filter  []rune
-	sel     int   // the chosen one, among those matching the filter
-	top     int   // the first one shown
-	visible int   // how many are shown at once
-	owners  []int // the model each row drawn shows, or -1
-	rowsTop int   // the row the list starts at
 }
 
 func (p *modelPanel) matched() []int { return filterModels(p.models, string(p.filter)) }
@@ -216,89 +216,28 @@ func (p *modelPanel) choose(f *fullscreen) bool {
 }
 
 func (p *modelPanel) key(f *fullscreen, k keyPress) bool {
-	matched := p.matched()
-	n := len(matched)
-	page := max(1, p.visible-1)
-	switch {
-	case k.k == keyEsc:
+	switch k.k {
+	case keyEsc:
 		p.cancel()
 		if p.back != nil {
 			p.back(f)
 		}
 		return true
-	case k.k == keyEnter:
+	case keyEnter:
 		return p.choose(f)
-	case k.k == keyUp, k.k == keyBackTab:
-		p.sel--
-	case k.k == keyDown, k.k == keyTab:
-		p.sel++
-	case k.k == keyPgUp:
-		p.sel -= page
-	case k.k == keyPgDn:
-		p.sel += page
-	case k.k == keyHome:
-		p.sel = 0
-	case k.k == keyEnd:
-		p.sel = n - 1
-	case k.k == keyBackspace:
-		if len(p.filter) > 0 {
-			p.filter = p.filter[:len(p.filter)-1]
-			p.sel = 0
-		}
-	case k.ctrl('u'):
-		p.filter, p.sel = nil, 0
-	case k.k == keyRune && k.mod&(modCtrl|modAlt) == 0 && k.r > ' ':
-		p.filter = append(p.filter, k.r)
-		p.sel = 0
 	}
-	p.sel = max(0, min(p.sel, n-1))
+	p.press(k, len(p.matched()), k.r > ' ')
 	return false
 }
 
-// paste types pasted text into the filter, on one line.
-func (p *modelPanel) paste(f *fullscreen, text string) {
-	p.filter = append(p.filter, []rune(strings.Join(strings.Fields(text), ""))...)
-	p.sel = 0
-}
+func (p *modelPanel) paste(_ *fullscreen, text string) { p.pasted(text, "") }
 
-func (p *modelPanel) click(f *fullscreen, row int) bool {
-	if row < 0 || row >= len(p.owners) || p.owners[row] < 0 {
-		return false
-	}
-	matched := p.matched()
-	for i, m := range matched {
-		if m == p.owners[row] {
-			p.sel = i
-			return p.choose(f)
-		}
-	}
-	return false
-}
+func (p *modelPanel) click(f *fullscreen, row int) bool { return p.clicked(row) && p.choose(f) }
 
-func (p *modelPanel) wheel(f *fullscreen, up bool) {
-	if up {
-		p.sel--
-	} else {
-		p.sel++
-	}
-	p.sel = max(0, min(p.sel, len(p.matched())-1))
-}
+func (p *modelPanel) wheel(_ *fullscreen, up bool) { p.turn(up, len(p.matched())) }
 
-func (p *modelPanel) rows(f *fullscreen, width int) (rows [][]span) {
-	defer func() {
-		for i := range rows {
-			rows[i] = cut(rows[i], width)
-		}
-	}()
-	p.owners = p.owners[:0]
-	add := func(owner int, rs ...[]span) {
-		for _, r := range rs {
-			rows = append(rows, r)
-			p.owners = append(p.owners, owner)
-		}
-	}
-	sym := f.term.sym()
-	add(-1, rule(width))
+func (p *modelPanel) rows(f *fullscreen, width int) [][]span {
+	p.begin(width)
 	heading, esc, escs := "Models of "+p.provider, "esc cancel", "esc cancels"
 	if p.title != "" {
 		heading = p.title
@@ -310,87 +249,65 @@ func (p *modelPanel) rows(f *fullscreen, width int) (rows [][]span) {
 	if p.now != "" {
 		title = append(title, grayed(" · now "+p.now))
 	}
-	add(-1, title)
+	p.add(-1, title)
 	switch {
 	case p.loading:
-		add(-1, []span{plain(" "), styled(spinnerFrames[f.frame%len(spinnerFrames)]+" ", look{fg: inkCyan, bold: true}), grayed("Listing the models… (" + escs + ")")})
-		return rows
+		p.add(-1, []span{plain(" "), styled(spinnerFrames[f.frame%len(spinnerFrames)]+" ", look{fg: inkCyan, bold: true}), grayed("Listing the models… (" + escs + ")")})
+		return p.drawn
 	case p.err != "":
-		add(-1, wrap([]span{inked("error: "+p.err, inkRed)}, width, []span{plain(" ")}, []span{plain(" ")})...)
-		add(-1, []span{grayed("   esc closes")})
-		return rows
+		p.text(inked("error: "+p.err, inkRed))
+		p.add(-1, []span{grayed("   esc closes")})
+		return p.drawn
 	}
 	if p.note != "" {
-		add(-1, wrap([]span{inked(p.note, inkYellow)}, width, []span{plain(" ")}, []span{plain(" ")})...)
+		p.text(inked(p.note, inkYellow))
 	}
-	fixed := len(rows) + 2 // the rule, the title, the note; the filter line and the hints
 
 	matched := p.matched()
 	filter := strings.TrimSpace(string(p.filter))
-	cursor := styled(" ", look{reverse: true})
 	switch {
 	case len(matched) == 0 && filter == "":
 		// Nothing to list: the model is named by its ID.
-		add(-1, []span{grayed("   the model's ID: "), cursor})
-		add(-1, []span{grayed("   type it · " + esc)})
-		return rows
+		p.add(-1, []span{grayed("   the model's ID: "), styled(" ", look{reverse: true})})
+		p.add(-1, []span{grayed("   type it · " + esc)})
+		return p.drawn
 	case len(matched) == 0:
-		add(-1, wrap([]span{inked(fmt.Sprintf("No listed model matches %q.", filter), inkYellow)}, width, []span{plain(" ")}, []span{plain(" ")})...)
-		add(-1, []span{grayed("   enter uses it anyway · backspace edits · " + esc)})
-		return rows
+		p.text(inked(fmt.Sprintf("No listed model matches %q.", filter), inkYellow))
+		p.add(-1, []span{grayed("   enter uses it anyway · backspace edits · " + esc)})
+		return p.drawn
 	}
-	// The list takes what the screen leaves for panels, at most two thirds
-	// of it; the chosen model stays in sight.
-	p.visible = max(1, min(f.panelLimit, max(8, f.height*2/3))-fixed)
-	p.sel = max(0, min(p.sel, len(matched)-1))
-	if p.sel < p.top {
-		p.top = p.sel
-	}
-	if p.sel >= p.top+p.visible {
-		p.top = p.sel - p.visible + 1
-	}
-	p.top = max(0, min(p.top, len(matched)-p.visible))
+	from, to := p.window(len(matched), f.listRoom()-len(p.drawn)-2) // the filter line and the hints follow
 	labelW := 0
 	for _, i := range matched {
 		label, _ := modelLabel(p.models[i])
 		labelW = max(labelW, textWidth(label))
 	}
 	labelW = min(labelW, max(12, width/2))
-	for j := p.top; j < len(matched) && j < p.top+p.visible; j++ {
-		i := matched[j]
-		label, detail := modelLabel(p.models[i])
-		l, mark := look{}, "   "
-		if j == p.sel {
-			l, mark = look{fg: inkCyan, bold: true}, " "+sym.pointer+" "
-		}
+	for j := from; j < to; j++ {
+		m := p.models[matched[j]]
+		label, detail := modelLabel(m)
 		label = clip(label, labelW)
+		mark, l := f.marker(j == p.sel)
 		row := []span{styled(mark, l), styled(label, l), plain(strings.Repeat(" ", labelW-textWidth(label)+2))}
 		if detail != "" {
 			row = append(row, grayed(detail))
 		}
-		switch p.models[i].ID {
+		switch m.ID {
 		case p.now:
 			row = append(row, inked(" · now", inkCyan))
 		case p.own:
 			row = append(row, grayed(" · "+p.provider+"'s own"))
 		}
-		add(i, row)
+		p.add(j, row)
 	}
-	if filter == "" {
-		add(-1, []span{grayed("   type to filter "), cursor})
-	} else {
-		add(-1, []span{grayed("   filter: "), plain(string(p.filter)), cursor})
-	}
+	p.add(-1, p.filterRow("type to filter", "filter"))
 	action := "enter switches and saves it for " + p.provider
 	if p.action != "" {
 		action = p.action
 	}
-	hints := "↑↓ choose · " + action + " · " + esc
-	if len(matched) > p.visible {
-		hints += fmt.Sprintf(" · %d of %d", p.sel+1, len(matched))
-	}
-	add(-1, []span{grayed("   " + clip(hints, max(1, width-4)))})
-	return rows
+	hints := "↑↓ choose · " + action + " · " + esc + p.place(len(matched))
+	p.add(-1, []span{grayed("   " + clip(hints, max(1, width-4)))})
+	return p.drawn
 }
 
 // Line mode.
@@ -464,8 +381,7 @@ func (c *chat) modelCommand(arg string) {
 	if warning != "" {
 		c.r.println(c.st.yellow("warning: " + warning))
 	}
-	c.opts.Status.Model, c.opts.Status.ContextWindow, c.opts.EffortLevels = conn.Provider.Model, conn.ContextWindow, conn.EffortLevels
-	c.lastUsage = nil
+	c.connected(conn)
 	note, k := savedModelNote(&c.opts, conn)
 	if k == inkYellow {
 		note = c.st.yellow(note)

@@ -18,7 +18,7 @@ function stateCard(c) {
   if (c.state === "offline") {
     parts.push(el("div", "title", "Chrome can't reach debbie"));
     const p = el("p", "detail", "Set it up from a debbie session: ");
-    p.append(command("/browser install"));
+    p.append(command("/web browser install"));
     parts.push(p);
     if (c.hostError) parts.push(el("p", "detail", `Chrome says: ${c.hostError}`));
   } else if (c.state === "ready") {

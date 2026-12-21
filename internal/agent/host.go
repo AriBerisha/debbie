@@ -39,6 +39,7 @@ const (
 type ToolRun struct {
 	Name    string
 	Kind    tools.Kind
+	File    string   // workspace-relative path of a file this call reads or changes
 	Summary string   // one line, such as "edit src/main.go (+1 -1)"
 	Preview string   // what an approval prompt shows: a diff or a command
 	Outside []string // paths outside the workspace that the call touches

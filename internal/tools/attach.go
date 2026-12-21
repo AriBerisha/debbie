@@ -148,19 +148,21 @@ func (w *Workspace) Attach(p string) (Attachment, error) {
 	if err != nil {
 		return Attachment{}, err
 	}
-	lines := strings.Split(strings.TrimSuffix(f.text, "\n"), "\n")
+	return textAttachment(shown, f.text), nil
+}
+
+func textAttachment(shown, text string) Attachment {
+	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
 	total := len(lines)
 	if len(lines) > readDefaultLines {
 		lines = lines[:readDefaultLines]
 	}
 	for i, line := range lines {
-		if len(line) > readMaxLineChars {
-			lines[i] = firstRunes(line, readMaxLineChars) + " … [line cut]"
-		}
+		lines[i] = Clip(line, readMaxLineChars, " … [line cut]")
 	}
-	text := strings.Join(lines, "\n")
+	text = strings.Join(lines, "\n")
 	if total > len(lines) {
 		text += fmt.Sprintf("\n[… %d more lines; read_file can read the rest]", total-len(lines))
 	}
-	return Attachment{Path: shown, Lines: total, Text: text}, nil
+	return Attachment{Path: shown, Lines: total, Text: text}
 }

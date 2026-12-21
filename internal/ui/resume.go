@@ -210,7 +210,9 @@ func (f *fullscreen) resumeCommand(arg string) {
 	case len(list) == 0:
 		f.say("No other saved conversations for this folder yet. Each one is saved as it goes, for /resume and --continue.", inkGray)
 	default:
-		f.openPanel(&resumePanel{items: list, filter: []rune(arg), now: time.Now()})
+		p := &resumePanel{items: list, now: time.Now()}
+		p.filter = []rune(arg)
+		f.openPanel(p)
 	}
 }
 
@@ -221,9 +223,23 @@ func (f *fullscreen) resume(path string) {
 		f.say("error: "+err.Error(), inkRed)
 		return
 	}
+	f.lastContext = 0
+	if f.rc != nil {
+		f.rc.tuning = remoteTuning{}
+	}
 	f.tr.entries = f.tr.entries[:1] // the banner stays
 	f.forgetSubagents()
 	f.scroll = 0
+	f.replay(history)
+	f.say(fmt.Sprintf("Resumed %q: %s. It goes on from here.", f.resumedTitle(history), count(len(history), "message")), inkGray)
+	if on := f.resumedOn(path); on != "" {
+		f.say(on, inkYellow)
+	}
+	f.refreshBanner()
+	f.scr.redraw()
+}
+
+func (f *fullscreen) replay(history []provider.Message) {
 	steps := agent.Replay(history)
 	if skip := len(steps) - maxReplayed; skip > 0 {
 		f.say(fmt.Sprintf("(%d earlier steps aren't shown again.)", skip), inkGray)
@@ -250,24 +266,14 @@ func (f *fullscreen) resume(path string) {
 			}
 		}
 	}
-	f.say(fmt.Sprintf("Resumed %q: %s. It goes on from here.", f.resumedTitle(history), count(len(history), "message")), inkGray)
-	if on := f.resumedOn(path); on != "" {
-		f.say(on, inkYellow)
-	}
-	f.refreshBanner()
-	f.scr.redraw()
 }
 
 // resumePanel lists the saved conversations: ↑ ↓ choose, Enter resumes,
 // typing narrows the list by title, Esc closes it.
 type resumePanel struct {
-	items   []sessions.Info
-	now     time.Time
-	filter  []rune
-	sel     int
-	top     int
-	visible int
-	owners  []int // the item each row shows, or -1
+	finder
+	items []sessions.Info
+	now   time.Time
 }
 
 func (p *resumePanel) matched() []int {
@@ -293,111 +299,38 @@ func (p *resumePanel) choose(f *fullscreen) bool {
 }
 
 func (p *resumePanel) key(f *fullscreen, k keyPress) bool {
-	n := len(p.matched())
-	switch {
-	case k.k == keyEsc:
+	switch k.k {
+	case keyEsc:
 		return true
-	case k.k == keyEnter:
+	case keyEnter:
 		return p.choose(f)
-	case k.k == keyUp, k.k == keyBackTab:
-		p.sel--
-	case k.k == keyDown, k.k == keyTab:
-		p.sel++
-	case k.k == keyPgUp:
-		p.sel -= max(1, p.visible-1)
-	case k.k == keyPgDn:
-		p.sel += max(1, p.visible-1)
-	case k.k == keyHome:
-		p.sel = 0
-	case k.k == keyEnd:
-		p.sel = n - 1
-	case k.k == keyBackspace:
-		if len(p.filter) > 0 {
-			p.filter, p.sel = p.filter[:len(p.filter)-1], 0
-		}
-	case k.ctrl('u'):
-		p.filter, p.sel = nil, 0
-	case k.k == keyRune && k.mod&(modCtrl|modAlt) == 0 && (k.r > ' ' || k.r == ' ' && len(p.filter) > 0):
-		p.filter, p.sel = append(p.filter, k.r), 0
 	}
-	p.sel = max(0, min(p.sel, n-1))
+	p.press(k, len(p.matched()), k.r > ' ' || k.r == ' ' && len(p.filter) > 0)
 	return false
 }
 
-func (p *resumePanel) paste(f *fullscreen, text string) {
-	p.filter, p.sel = append(p.filter, []rune(strings.Join(strings.Fields(text), " "))...), 0
-}
+func (p *resumePanel) paste(_ *fullscreen, text string) { p.pasted(text, " ") }
 
-func (p *resumePanel) click(f *fullscreen, row int) bool {
-	if row < 0 || row >= len(p.owners) || p.owners[row] < 0 {
-		return false
-	}
-	for i, m := range p.matched() {
-		if m == p.owners[row] {
-			p.sel = i
-			return p.choose(f)
-		}
-	}
-	return false
-}
+func (p *resumePanel) click(f *fullscreen, row int) bool { return p.clicked(row) && p.choose(f) }
 
-func (p *resumePanel) wheel(f *fullscreen, up bool) {
-	if up {
-		p.sel--
-	} else {
-		p.sel++
-	}
-	p.sel = max(0, min(p.sel, len(p.matched())-1))
-}
+func (p *resumePanel) wheel(_ *fullscreen, up bool) { p.turn(up, len(p.matched())) }
 
-func (p *resumePanel) rows(f *fullscreen, width int) (rows [][]span) {
-	defer func() {
-		for i := range rows {
-			rows[i] = cut(rows[i], width)
-		}
-	}()
-	p.owners = p.owners[:0]
-	add := func(owner int, r []span) {
-		rows = append(rows, r)
-		p.owners = append(p.owners, owner)
-	}
-	sym := f.term.sym()
-	add(-1, rule(width))
-	add(-1, []span{plain(" "), styled("Resume a conversation", look{bold: true}), grayed(" · this conversation stays saved")})
+func (p *resumePanel) rows(f *fullscreen, width int) [][]span {
+	p.begin(width)
+	p.add(-1, []span{plain(" "), styled("Resume a conversation", look{bold: true}), grayed(" · this conversation stays saved")})
 	matched := p.matched()
 	if len(matched) == 0 {
-		add(-1, []span{inked(fmt.Sprintf(" No saved conversation's title has %q.", strings.TrimSpace(string(p.filter))), inkYellow)})
+		p.add(-1, []span{inked(fmt.Sprintf(" No saved conversation's title has %q.", strings.TrimSpace(string(p.filter))), inkYellow)})
 	}
-	fixed := 4 // the rule, the title, the filter line and the hints
-	p.visible = max(1, min(f.panelLimit, max(8, f.height*2/3))-fixed)
-	p.sel = max(0, min(p.sel, len(matched)-1))
-	if p.sel < p.top {
-		p.top = p.sel
-	}
-	if p.sel >= p.top+p.visible {
-		p.top = p.sel - p.visible + 1
-	}
-	p.top = max(0, min(p.top, len(matched)-p.visible))
-	for j := p.top; j < len(matched) && j < p.top+p.visible; j++ {
+	from, to := p.window(len(matched), f.listRoom()-len(p.drawn)-2) // the filter line and the hints follow
+	for j := from; j < to; j++ {
 		s := p.items[matched[j]]
-		l, mark := look{}, "   "
-		if j == p.sel {
-			l, mark = look{fg: inkCyan, bold: true}, " "+sym.pointer+" "
-		}
+		mark, l := f.marker(j == p.sel)
 		detail := "  " + sessionDetail(s, p.now)
 		title := clip(s.Title, max(10, width-textWidth(mark)-textWidth(detail)-1))
-		add(matched[j], []span{styled(mark, l), styled(title, l), grayed(detail)})
+		p.add(j, []span{styled(mark, l), styled(title, l), grayed(detail)})
 	}
-	cursor := styled(" ", look{reverse: true})
-	if len(p.filter) == 0 {
-		add(-1, []span{grayed("   type to search the titles "), cursor})
-	} else {
-		add(-1, []span{grayed("   search: "), plain(string(p.filter)), cursor})
-	}
-	hints := "↑↓ choose · enter resumes · esc cancel"
-	if len(matched) > p.visible {
-		hints += fmt.Sprintf(" · %d of %d", p.sel+1, len(matched))
-	}
-	add(-1, []span{grayed("   " + hints)})
-	return rows
+	p.add(-1, p.filterRow("type to search the titles", "search"))
+	p.add(-1, []span{grayed("   ↑↓ choose · enter resumes · esc cancel" + p.place(len(matched)))})
+	return p.drawn
 }

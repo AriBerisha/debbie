@@ -90,6 +90,13 @@ func (w *Wizard) Run(ctx context.Context, edit string) (*Result, error) {
 	if old != nil {
 		// Keep what the wizard doesn't ask about.
 		kept := *old
+		if !sameKind(old, preset) {
+			// The address, the key, the model and its settings are another
+			// service's: none of them may go to the new one.
+			kept = *prov
+			kept.SystemPromptAppend, kept.HeaderTimeoutSeconds, kept.StreamIdleSeconds = old.SystemPromptAppend, old.HeaderTimeoutSeconds, old.StreamIdleSeconds
+			old = nil
+		}
 		kept.Preset, kept.Adapter, kept.BaseURL, kept.TLSPinSHA256 = prov.Preset, prov.Adapter, "", ""
 		kept.APIKey, kept.APIKeyEnv, kept.Model, kept.ContextWindow = "", "", "", 0
 		prov = &kept
@@ -115,6 +122,16 @@ func (w *Wizard) Run(ctx context.Context, edit string) (*Result, error) {
 		if err := w.askReasoningBudget(prov, old); err != nil {
 			return nil, err
 		}
+	}
+
+	if old != nil && prov.Model != old.Model {
+		// The model it had keeps its sizes, for when it comes back.
+		was := *old
+		was.SwitchModel(prov.Model, prov.ContextWindow)
+		prov.Models = was.Models
+	}
+	if prov.ContextWindow > 0 && prov.MaxOutputTokens >= prov.ContextWindow {
+		prov.MaxOutputTokens = 0 // the model's own limit
 	}
 
 	// 7. The name, and whether it is the default.
@@ -212,22 +229,12 @@ func (w *Wizard) askURL(def string) (string, error) {
 	}
 }
 
-// checkURL accepts http and https URLs with a host and any port.
+// checkURL accepts what the config does, so that what passes can be saved.
 func checkURL(raw string) error {
-	u, err := url.Parse(raw)
-	switch {
-	case err != nil:
-		return fmt.Errorf("not a URL: %v", err)
-	case u.Scheme != "http" && u.Scheme != "https":
-		return errors.New("the URL must start with http:// or https://")
-	case u.Hostname() == "":
-		return errors.New("the URL needs a host")
-	case u.User != nil:
+	if u, err := url.Parse(raw); err == nil && u.User != nil {
 		return errors.New("leave the credentials out of the URL; the API key comes next")
-	case u.RawQuery != "" || u.Fragment != "":
-		return errors.New("the URL can't have a query or a fragment")
 	}
-	_, err = netguard.EndpointFromURL(raw, "")
+	_, err := config.CheckBaseURL(raw)
 	return err
 }
 

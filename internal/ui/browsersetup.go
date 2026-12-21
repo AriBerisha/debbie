@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -87,6 +88,7 @@ const profileNote = "It works in your Chrome profile, signed in as you: on the s
 // hand highlighted and what it pastes on the clipboard, and whether
 // Chrome connected.
 type browserPanel struct {
+	listing
 	installed bool
 	err       error
 	got       *browser.Installed
@@ -242,7 +244,15 @@ func (p *browserPanel) rows(f *fullscreen, width int) [][]span {
 	note := func(text string) [][]span {
 		return wrap([]span{grayed(text)}, width, []span{plain("   ")}, []span{plain("   ")})
 	}
-	options := optionRows(f, p.options(f), p.sel, width)
+	// The options come last, and stay whatever the screen leaves out.
+	finish := func() [][]span {
+		opts := listing{width: width}
+		opts.addOptions(f, p.options(f), p.sel)
+		add(10, opts.drawn...)
+		p.drawn = fit(parts, f.panelLimit)
+		p.owners = append(slices.Repeat([]int{-1}, len(p.drawn)-len(opts.owners)), opts.owners...)
+		return p.drawn
+	}
 	title := []span{plain(" "), bolded("Set up the Chrome extension", ink{})}
 	if p.installed && p.err == nil && !p.connected(f) {
 		title = append(title, grayed(fmt.Sprintf(" · step %d of %d", p.step+1, len(p.steps(f)))))
@@ -252,12 +262,10 @@ func (p *browserPanel) rows(f *fullscreen, width int) [][]span {
 	switch {
 	case !p.installed:
 		add(9, line(spin, inkCyan, "Writing the extension and registering it with Chrome…")...)
-		add(10, options...)
-		return fit(parts, f.panelLimit)
+		return finish()
 	case p.err != nil:
 		add(9, line(sym.cross, inkRed, "The install failed: "+p.err.Error())...)
-		add(10, options...)
-		return fit(parts, f.panelLimit)
+		return finish()
 	}
 	add(2, line(sym.check, inkGreen, "Wrote the extension and registered it with Chrome ("+p.where+")")...)
 	add(2, line(sym.check, inkGreen, p.webNote)...)
@@ -307,8 +315,7 @@ func (p *browserPanel) rows(f *fullscreen, width int) [][]span {
 		}
 	}
 	add(0, wrap([]span{grayed(profileNote)}, width, []span{plain(" ")}, []span{plain(" ")})...)
-	add(10, options...)
-	return fit(parts, f.panelLimit)
+	return finish()
 }
 
 // part is a run of a panel's rows and how much they are needed: when the
@@ -357,12 +364,10 @@ func (p *browserPanel) key(f *fullscreen, k keyPress) bool {
 }
 
 func (p *browserPanel) click(f *fullscreen, row int) bool {
-	options := p.options(f)
-	i := row - (len(p.rows(f, f.width)) - len(options))
-	if i < 0 || i >= len(options) {
-		return false
+	i := p.shows(row)
+	if i >= 0 {
+		p.sel = i
 	}
-	p.sel = i
 	return p.choose(f, i)
 }
 

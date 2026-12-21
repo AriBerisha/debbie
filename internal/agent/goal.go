@@ -10,6 +10,7 @@ import (
 
 	"debbie/internal/prompt"
 	"debbie/internal/provider"
+	"debbie/internal/tools"
 )
 
 // Goals (/goal, like Claude Code's): after each turn, a separate request
@@ -108,8 +109,5 @@ func firstSentence(s string) string {
 	if i := strings.IndexAny(s, ".\n"); i > 0 {
 		s = s[:i]
 	}
-	if len(s) > 200 {
-		s = s[:200]
-	}
-	return s
+	return tools.Clip(s, 200, "…")
 }

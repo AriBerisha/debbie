@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"debbie/internal/agent"
@@ -36,6 +37,15 @@ type Manager struct {
 	OpenURL func(url string) error
 	urls    map[string]string // presets' URLs, replaced in tests
 	roots   *x509.CertPool    // stands in for the system roots in tests
+	mu      sync.Mutex        // held while Config is replaced or copied
+}
+
+// Snapshot is a copy of the config as it is now, for a goroutine other than
+// the one that changes it: a turn's agents, while the user is in /provider.
+func (m *Manager) Snapshot() config.Config {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return *m.Config
 }
 
 func (m *Manager) wizard(p Prompter) *Wizard {
@@ -106,11 +116,35 @@ func (m *Manager) change(edit func(*config.Config)) error {
 	if err := config.Save(m.Path, &next); err != nil {
 		return err
 	}
+	m.mu.Lock()
 	*m.Config = next
+	m.mu.Unlock()
 	if m.Changed != nil {
 		m.Changed()
 	}
 	return nil
+}
+
+// SetRCOTP changes the authenticator only after the terminal verified it.
+// An empty secret removes it. A failed write leaves the old one in force.
+func (m *Manager) SetRCOTP(secret string) error {
+	return m.change(func(cfg *config.Config) { cfg.RC.OTPSecret = secret })
+}
+
+// SetRCListen keeps what /rc was started with, for it to offer the next
+// time: the interfaces ticked beside this computer itself
+// (config.ListenAll alone for all of them) and the port.
+func (m *Manager) SetRCListen(interfaces []string, port int) error {
+	if len(interfaces) == 0 {
+		interfaces = nil // an empty list would leave an empty "rc" in the file
+	}
+	return m.change(func(cfg *config.Config) { cfg.RC.Listen, cfg.RC.Port = interfaces, port })
+}
+
+// SetRCURL keeps the user's own HTTPS address for pairing links, already
+// checked (config.RemoteOrigin); "" forgets it.
+func (m *Manager) SetRCURL(origin string) error {
+	return m.change(func(cfg *config.Config) { cfg.RC.PublicURL = origin })
 }
 
 func (m *Manager) exists(name string) error {
@@ -406,25 +440,42 @@ func ParseContext(s string) (int, bool) {
 }
 
 // Remove deletes a provider after asking. When it was the default, the
-// first remaining provider by name becomes the default.
+// first remaining provider by name becomes the default; agents that ran on
+// it go back to the conversation's model.
 func (m *Manager) Remove(ctx context.Context, p Prompter, name string) error {
 	if err := m.exists(name); err != nil {
 		return err
 	}
-	ok, err := yesNo(p, "Remove "+name+"?", false)
+	agents, question := m.Config.Subagents.Provider == name, "Remove "+name+"?"
+	if agents {
+		question = "Remove " + name + "? Agents run on it; they would go back to the conversation's model."
+	}
+	ok, err := yesNo(p, question, false)
 	if err != nil || !ok {
 		return err
 	}
-	return m.change(func(cfg *config.Config) {
+	was := m.Config.DefaultProvider
+	if err := m.change(func(cfg *config.Config) {
 		delete(cfg.Providers, name)
+		if agents {
+			cfg.Subagents.Provider, cfg.Subagents.Model = "", ""
+		}
 		if cfg.DefaultProvider == name {
 			cfg.DefaultProvider = ""
 			if names := sortedNames(cfg); len(names) > 0 {
 				cfg.DefaultProvider = names[0]
-				p.Say(names[0] + " is now the default provider.")
 			}
 		}
-	})
+	}); err != nil {
+		return err
+	}
+	if now := m.Config.DefaultProvider; now != was && now != "" {
+		p.Say(now + " is now the default provider.")
+	}
+	if agents {
+		p.Say("Agents run on the conversation's model now.")
+	}
+	return nil
 }
 
 // AddOptions are the flags of "debbie provider add".
@@ -456,11 +507,20 @@ func (m *Manager) AddFromFlags(ctx context.Context, o AddOptions, out io.Writer)
 	if o.APIKeyEnv == "" && preset.Cloud {
 		o.APIKeyEnv = preset.KeyEnv
 	}
-	if !strings.Contains(o.URL, "://") {
+	switch {
+	case o.URL == "":
+		return fmt.Errorf("--url is missing: %s needs its address, such as http://192.168.1.20:8080/v1", preset.Name)
+	case !strings.Contains(o.URL, "://"):
 		return fmt.Errorf("--url %q: give the scheme, http:// or https://", o.URL)
 	}
 	if err := checkURL(o.URL); err != nil {
 		return fmt.Errorf("--url: %v", err)
+	}
+	if o.Name == "" {
+		o.Name = m.wizard(nil).suggestName(preset, o.URL)
+	}
+	if err := m.wizard(nil).validName(o.Name); err != nil {
+		return fmt.Errorf("--name %q: %v", o.Name, err)
 	}
 	prov := &config.Provider{
 		Preset: preset.ID, Adapter: preset.Adapter, BaseURL: strings.TrimRight(o.URL, "/"), Model: o.Model, Vision: o.Vision,
@@ -502,18 +562,11 @@ func (m *Manager) AddFromFlags(ctx context.Context, o AddOptions, out io.Writer)
 	} else if err := m.checkFlags(ctx, prov, key, preset, say); err != nil {
 		return err
 	}
-	name := o.Name
-	if name == "" {
-		name = m.wizard(nil).suggestName(preset, prov.BaseURL)
-	}
-	if err := m.wizard(nil).validName(name); err != nil {
-		return fmt.Errorf("--name %q: %v", name, err)
-	}
 	makeDefault := o.Default || len(m.Config.Providers) == 0
-	if err := m.put(&Result{Name: name, Provider: prov, MakeDefault: makeDefault}); err != nil {
+	if err := m.put(&Result{Name: o.Name, Provider: prov, MakeDefault: makeDefault}); err != nil {
 		return err
 	}
-	say("Saved %s", summary(name, prov, makeDefault))
+	say("Saved %s", summary(o.Name, prov, makeDefault))
 	return nil
 }
 

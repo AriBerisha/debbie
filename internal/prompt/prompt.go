@@ -13,8 +13,8 @@ import (
 	"debbie/internal/app"
 )
 
-// systemText is an interim prompt until the one from Qwen Code is ported
-// (milestone M6).
+// systemText is how to work here, the tools and the style; System adds the
+// environment.
 //
 //go:embed system.md
 var systemText string

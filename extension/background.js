@@ -9,7 +9,7 @@
 // a glow runs around the page. The extension makes no network requests of
 // its own: pages load because the agent opened them, and downloads they
 // start are cancelled.
-import { DEFAULT_SITES, baseSite, checkURL, confirmReason, unlistedSite } from "./rules.js";
+import { DEFAULT_SITES, baseSite, checkURL, confirmReason, leadsTo, unlistedSite } from "./rules.js";
 
 const HOST = "debbie";
 const MAX_TEXT = 100000; // characters of a page's text the agent gets
@@ -436,17 +436,18 @@ async function click(params, call) {
   const el = await inPage(tab.id, "describe", target);
   if (el.captcha) throw new Error("refused: it is part of a CAPTCHA, which the agent never touches; the user can solve it");
   if (el.disabled) throw new Error("it is disabled");
-  const reason = confirmReason(el);
+  const reason = confirmReason({ ...el, page: tab.url });
   if (reason && !params.confirmed) throw new Error(`refused: clicking it would ${reason}, which needs the user's confirmation`);
-  if (el.href && el.role === "link") {
+  const address = leadsTo(el);
+  if (address) {
     try {
-      list = await allowed(el.href, call);
+      list = await allowed(address, call);
     } catch (e) {
-      throw new Error("refused: the link goes to " + el.href + ": " + String((e && e.message) || e).replace(/^refused: /, ""));
+      throw new Error("refused: the link goes to " + address + ": " + String((e && e.message) || e).replace(/^refused: /, ""));
     }
     if (el.target && el.target !== "_self") {
       // It would open a tab of the user's: the agent's tab goes instead.
-      const page = await navigate(el.href, call);
+      const page = await navigate(address, call);
       return { ...page, navigated: true, element: el };
     }
   }

@@ -51,6 +51,9 @@ func imageType(head []byte) string {
 // fileImageType is imageType for a file, "" when it can't be opened: reading
 // it as text then says why.
 func fileImageType(abs string) string {
+	if fi, err := os.Stat(abs); err != nil || fi.Mode()&specialFile != 0 {
+		return ""
+	}
 	f, err := os.Open(abs)
 	if err != nil {
 		return ""

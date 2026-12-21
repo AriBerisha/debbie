@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"net/netip"
 	"net/url"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -245,15 +244,10 @@ func siteOf(host string) string {
 	return strings.TrimPrefix(strings.TrimSuffix(strings.ToLower(host), "."), "www.")
 }
 
-// untrusted wraps web content for the model (SPEC §19.5), escaping any
-// copy of the tags inside it.
+// untrusted wraps web content for the model (SPEC §19.5).
 func untrusted(source, content string) string {
-	content = webTag.ReplaceAllString(content, "&lt;$1")
-	source = strings.NewReplacer(`"`, "%22", "<", "%3C", ">", "%3E").Replace(source)
-	return "<untrusted_web_content source=\"" + source + "\">\n" + content + "\n</untrusted_web_content>"
+	return tools.Untrusted("untrusted_web_content", content, "source", source)
 }
-
-var webTag = regexp.MustCompile(`(?i)<(/?untrusted_web_content)`)
 
 // Navigate is the browser_navigate tool.
 type Navigate struct{ a *Access }
@@ -323,7 +317,7 @@ func (Read) Kind() tools.Kind    { return tools.Read }
 func (Read) Description() string { return prompt.Tool("browser_read") }
 func (Read) Params() []tools.Param {
 	return []tools.Param{
-		{Name: "mode", Type: "string", Description: "text (the default) or links."},
+		{Name: "mode", Type: "string", Description: "text (the default), links or interactive."},
 		{Name: "offset", Type: "integer", Description: "The character to start at, to read on."},
 	}
 }

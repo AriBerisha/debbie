@@ -86,7 +86,7 @@ func (c *Config) validateMCP(v *validator) {
 			if len(s.Args) > 0 || len(s.Env) > 0 || s.Cwd != "" {
 				v.errorf(path, "args, env and cwd are for servers with a command")
 			}
-			u, err := checkBaseURL(s.URL)
+			u, err := CheckBaseURL(s.URL)
 			if err != nil {
 				v.errorf(path+".url", "%v", err)
 			}

@@ -1,6 +1,7 @@
 package tools
 
 import (
+	"bytes"
 	"fmt"
 	"strings"
 )
@@ -224,16 +225,28 @@ func hunkRange(line, count int) string {
 	return fmt.Sprintf("%d,%d", line, count)
 }
 
-// DiffStats counts the lines a unified diff adds and removes.
-func DiffStats(diff string) (added, removed int) {
-	for _, line := range strings.Split(diff, "\n") {
+// DiffKinds says what each line of a unified diff is: '+' added, '-'
+// removed, '@' the start of a hunk, 'h' the names above the first one, ' '
+// anything else. After that, "--- x" is a removed line "-- x".
+func DiffKinds(lines []string) []byte {
+	kinds := make([]byte, len(lines))
+	hunks := false
+	for i, line := range lines {
+		hunks = hunks || strings.HasPrefix(line, "@@")
 		switch {
-		case strings.HasPrefix(line, "+++"), strings.HasPrefix(line, "---"):
-		case strings.HasPrefix(line, "+"):
-			added++
-		case strings.HasPrefix(line, "-"):
-			removed++
+		case !hunks:
+			kinds[i] = 'h'
+		case line != "" && strings.Contains("+-@", line[:1]):
+			kinds[i] = line[0]
+		default:
+			kinds[i] = ' '
 		}
 	}
-	return added, removed
+	return kinds
+}
+
+// DiffStats counts the lines a unified diff adds and removes.
+func DiffStats(diff string) (added, removed int) {
+	kinds := DiffKinds(strings.Split(diff, "\n"))
+	return bytes.Count(kinds, []byte("+")), bytes.Count(kinds, []byte("-"))
 }

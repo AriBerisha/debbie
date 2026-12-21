@@ -504,8 +504,9 @@ func describe(path string) (Info, error) {
 // written whole after compaction is one line.
 const maxLine = 256 << 20
 
-// Load reads a session: its conversation, and whether web content was in
-// it. A last line cut short, as a crash leaves it, is skipped.
+// Load reads a session: its conversation, ready to go on, and whether web
+// content was in it. A last line cut short, as a crash leaves it, is
+// skipped, and a call without a result gets one (answerCalls).
 func Load(path string) (history []provider.Message, tainted bool, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -543,5 +544,38 @@ func Load(path string) (history []provider.Message, tainted bool, err error) {
 	if err := sc.Err(); err != nil {
 		return nil, false, err
 	}
-	return history, tainted, nil
+	return answerCalls(history), tainted, nil
+}
+
+// answerCalls gives each call saved without a result, because the program
+// ended while it ran, one that says so: a server refuses a conversation
+// with a call left open.
+func answerCalls(history []provider.Message) []provider.Message {
+	var out []provider.Message
+	for i, m := range history {
+		out = append(out, m)
+		if m.Role != provider.RoleAssistant {
+			continue
+		}
+		answered := map[string]bool{}
+		if i+1 < len(history) {
+			for _, p := range history[i+1].Parts {
+				if p.ToolResult != nil {
+					answered[p.ToolResult.CallID] = true
+				}
+			}
+		}
+		results := provider.Message{Role: provider.RoleUser}
+		for _, p := range m.Parts {
+			if p.ToolCall != nil && !answered[p.ToolCall.ID] {
+				results.Parts = append(results.Parts, provider.Part{Kind: provider.PartToolResult, ToolResult: &provider.ToolResult{
+					CallID: p.ToolCall.ID, IsError: true,
+					Content: "No result: " + app.Name + " ended while this call ran. It may have done all of its work, some or none; check before you make it again."}})
+			}
+		}
+		if results.Parts != nil {
+			out = append(out, results)
+		}
+	}
+	return out
 }

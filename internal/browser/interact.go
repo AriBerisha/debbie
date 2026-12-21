@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"debbie/internal/config"
@@ -39,10 +40,20 @@ func (e element) String() string {
 	if e.Name != "" {
 		s += fmt.Sprintf(" %q", clipText(e.Name, 80))
 	}
-	if e.Href != "" && e.Role == "link" {
-		s += " → " + clipText(e.Href, 100)
+	if address := e.leadsTo(); address != "" {
+		s += " → " + clipText(address, 100)
 	}
 	return s
+}
+
+// leadsTo is the address a click on the element opens, "" when it has none
+// or only runs the page's script. The page chooses the role, and may mark a
+// link up as a button: its address counts all the same.
+func (e element) leadsTo() string {
+	if e.Role != "link" && strings.HasPrefix(e.Href, "javascript:") {
+		return ""
+	}
+	return e.Href
 }
 
 // confirmWords are what an element says when clicking it would do
@@ -52,25 +63,42 @@ func (e element) String() string {
 // reporting. The extension has the same list (extension/rules.js).
 var confirmWords = regexp.MustCompile(`(?i)\b(buy|purchase|pay|payment|order|checkout|check out|subscribe|unsubscribe|join|donate|transfer|send|delete|remove|publish|post|comment|sign up|signup|sign in|signin|sign out|signout|log in|login|log out|logout|register|accept|agree|allow|authori[sz]e|grant|like|dislike|report)\b`)
 
-var linkSeparators = regexp.MustCompile(`[/?&=_.-]+`)
+var (
+	addressHost    = regexp.MustCompile(`^[A-Za-z][A-Za-z0-9+.-]*://[^/?#]*`)
+	addressEscape  = regexp.MustCompile(`%[0-9A-Fa-f]{2}`)
+	linkSeparators = regexp.MustCompile(`[/?&=_.-]+`)
+)
+
+// addressWords is what an address says after its host, as words. Each
+// escape is decoded by itself: a stray percent sign, which a strict
+// decoder refuses, must not hide the rest.
+func addressWords(address string) string {
+	address, _, _ = strings.Cut(addressHost.ReplaceAllString(address, ""), "#")
+	address = addressEscape.ReplaceAllStringFunc(address, func(s string) string {
+		b, _ := strconv.ParseUint(s[1:], 16, 8)
+		return string(rune(b))
+	})
+	return linkSeparators.ReplaceAllString(address, " ")
+}
+
+// samePage reports whether an address is the page itself, or a place in it.
+func samePage(address, page string) bool {
+	address, _, _ = strings.Cut(address, "#")
+	page, _, _ = strings.Cut(page, "#")
+	return address == page
+}
 
 // confirmReason returns the word that makes a click always ask first, ""
-// when none does. A link is judged by its address, since its text is
+// when none does. An address is judged whatever the element is. A plain
+// link that leads to another page is judged by it alone, since its text is
 // whatever the page says, such as a video's title; anything else by its
-// label and its form's action.
+// label and its form's action too, and so is a link that stays on the page
+// (href="#"), which is a button in all but name.
 func confirmReason(e element) string {
-	text := clipText(e.Name, 100) + " " + e.FormAction
-	if e.Role == "link" && e.FormAction == "" {
-		text = ""
-		if u, err := url.Parse(e.Href); err == nil {
-			raw := u.EscapedPath()
-			if u.RawQuery != "" {
-				raw += "?" + u.RawQuery
-			}
-			if decoded, err := url.PathUnescape(raw); err == nil {
-				text = linkSeparators.ReplaceAllString(decoded, " ")
-			}
-		}
+	address := e.leadsTo()
+	text := addressWords(address)
+	if e.Role != "link" || e.FormAction != "" || address == "" || samePage(address, e.Page) {
+		text += " " + clipText(e.Name, 100) + " " + e.FormAction + " " + addressWords(e.FormAction)
 	}
 	if m := confirmWords.FindStringSubmatch(text); m != nil {
 		return strings.ToLower(m[1])
@@ -194,9 +222,9 @@ func (t Click) Prepare(ctx context.Context, _ *tools.Env, args tools.Args) (*too
 	case e.Disabled:
 		return nil, fmt.Errorf("%s is disabled", e)
 	}
-	if e.Href != "" && e.Role == "link" {
-		if _, err := t.a.checkURL(e.Href); err != nil {
-			return nil, fmt.Errorf("the link goes to %s: %w", e.Href, err)
+	if address := e.leadsTo(); address != "" {
+		if _, err := t.a.checkURL(address); err != nil {
+			return nil, fmt.Errorf("the link goes to %s: %w", address, err)
 		}
 	}
 	call := &tools.Call{Kind: tools.Read, Summary: "browser_click " + name + " " + e.String(), Preview: e.String() + "\non " + e.Page}

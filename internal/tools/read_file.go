@@ -47,7 +47,7 @@ func (ReadFile) Prepare(_ context.Context, env *Env, args Args) (*Call, error) {
 	if args.Has("offset") || args.Has("limit") {
 		summary += fmt.Sprintf(" (from line %d)", offset)
 	}
-	call := &Call{Kind: Read, Summary: summary}
+	call := &Call{Kind: Read, Summary: summary, File: shown}
 	if !inside {
 		call.Outside, call.SessionKey = []string{abs}, OutsideReadKey
 	}
@@ -73,11 +73,7 @@ func (ReadFile) Prepare(_ context.Context, env *Env, args Args) (*Call, error) {
 			fmt.Fprintf(&b, "Showing lines %d-%d of %d. Use offset and limit to read more.\n\n", offset, end, len(lines))
 		}
 		for i := offset - 1; i < end; i++ {
-			line := lines[i]
-			if len(line) > readMaxLineChars {
-				line = firstRunes(line, readMaxLineChars) + " … [line cut]"
-			}
-			fmt.Fprintf(&b, "%6d\t%s\n", i+1, line)
+			fmt.Fprintf(&b, "%6d\t%s\n", i+1, Clip(lines[i], readMaxLineChars, " … [line cut]"))
 		}
 		return Result{Output: b.String(), Display: Lines(end - offset + 1)}, nil
 	}

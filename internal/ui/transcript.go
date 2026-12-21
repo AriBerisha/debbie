@@ -21,13 +21,17 @@ type block interface {
 
 // entry is a block in the transcript, with its rows as last drawn.
 type entry struct {
-	b     block
-	width int // the width rows were drawn for; 0 after a change
-	rows  [][]span
+	b        block
+	revision uint64 // increases when the content changes, independently of drawing
+	width    int    // the width rows were drawn for; 0 after a change
+	rows     [][]span
 }
 
 // changed makes the entry draw its block again.
-func (e *entry) changed() { e.width = 0 }
+func (e *entry) changed() {
+	e.width = 0
+	e.revision++
+}
 
 // remove takes an entry out of the transcript.
 func (tr *transcript) remove(e *entry) {
@@ -434,6 +438,7 @@ func (b *toolBlock) draw(width int, t Terminal) [][]span {
 // diffRows draws a unified diff in color, indented, up to limit lines.
 func diffRows(diff string, width, limit int) [][]span {
 	lines := strings.Split(strings.TrimRight(diff, "\n"), "\n")
+	kinds := tools.DiffKinds(lines)
 	var rows [][]span
 	indent := []span{plain("    ")}
 	for i, l := range lines {
@@ -442,14 +447,14 @@ func diffRows(diff string, width, limit int) [][]span {
 			break
 		}
 		k := ink{}
-		switch {
-		case strings.HasPrefix(l, "+++"), strings.HasPrefix(l, "---"):
+		switch kinds[i] {
+		case 'h':
 			k = inkGray
-		case strings.HasPrefix(l, "@@"):
+		case '@':
 			k = inkCyan
-		case strings.HasPrefix(l, "+"):
+		case '+':
 			k = inkGreen
-		case strings.HasPrefix(l, "-"):
+		case '-':
 			k = inkRed
 		}
 		rows = append(rows, wrap([]span{inked(l, k)}, width, indent, indent)...)

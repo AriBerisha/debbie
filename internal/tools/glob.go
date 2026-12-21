@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"io/fs"
+	"os"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -43,6 +44,9 @@ func (Glob) Prepare(ctx context.Context, env *Env, args Args) (*Call, error) {
 		call.Outside, call.SessionKey = []string{dir}, OutsideReadKey
 	}
 	call.Run = func(ctx context.Context) (Result, error) {
+		if err := checkDir(dir, base.shown); err != nil {
+			return Result{}, err
+		}
 		type hit struct {
 			rel string
 			mod time.Time
@@ -69,8 +73,9 @@ func (Glob) Prepare(ctx context.Context, env *Env, args Args) (*Call, error) {
 			return Result{}, err
 		}
 		sort.SliceStable(hits, func(i, j int) bool { return hits[i].mod.After(hits[j].mod) })
+		note := walkNote(err)
 		if len(hits) == 0 {
-			return Result{Output: fmt.Sprintf("No files match %s in %s.", pattern, base.shown), Display: "no files"}, nil
+			return Result{Output: strings.TrimSpace(fmt.Sprintf("No files match %s in %s.\n%s", pattern, base.shown, note)), Display: "no files"}, nil
 		}
 		var b strings.Builder
 		for i, h := range hits {
@@ -80,9 +85,22 @@ func (Glob) Prepare(ctx context.Context, env *Env, args Args) (*Call, error) {
 			}
 			b.WriteString(h.rel + "\n")
 		}
+		b.WriteString(note)
 		return Result{Output: b.String(), Display: Count(len(hits), "file", "files")}, nil
 	}
 	return call, nil
+}
+
+// checkDir says why a path isn't a directory that can be listed.
+func checkDir(abs, shown string) error {
+	fi, err := os.Stat(abs)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%s: %w", shown, err)
+	case !fi.IsDir():
+		return fmt.Errorf("%s is a file, not a directory; use read_file", shown)
+	}
+	return nil
 }
 
 func lastSegment(p string) string { return p[strings.LastIndexByte(p, '/')+1:] }

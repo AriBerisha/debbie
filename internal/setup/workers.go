@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"reflect"
 	"sync"
 	"time"
 
@@ -24,33 +25,44 @@ const cloudParallel = 4
 // subagents section as it is now: a provider and model of their own, such
 // as a local server under a Claude lead, or else the conversation's.
 type Workers struct {
-	cfg    *config.Config
+	config func() config.Config // as it is now; asked from the agents' goroutines
 	getenv func(string) string
 	secret func(...string)
 	active func() *Conn // the provider of the conversation
 
 	mu   sync.Mutex
-	conn *Conn // the connection of the agents' own provider
-	key  string
+	conn *Conn           // the connection of the agents' own provider
+	made config.Provider // what it was made from, without the context sizes
 }
 
-// NewWorkers returns what works out the agents' provider. secret learns the
-// API keys it connects with, to keep them out of all output.
-func NewWorkers(cfg *config.Config, getenv func(string) string, secret func(...string), active func() *Conn) *Workers {
-	return &Workers{cfg: cfg, getenv: getenv, secret: secret, active: active}
+// NewWorkers returns what works out the agents' provider from the config
+// that cfg returns (Manager.Snapshot). secret learns the API keys it
+// connects with, to keep them out of all output.
+func NewWorkers(cfg func() config.Config, getenv func(string) string, secret func(...string), active func() *Conn) *Workers {
+	return &Workers{config: cfg, getenv: getenv, secret: secret, active: active}
 }
 
 // Current says what agents run on now, connecting to their provider the
 // first time it is needed.
 func (w *Workers) Current() (agent.Workers, error) {
-	sc := w.cfg.Subagents
+	return w.CurrentContext(context.Background())
+}
+
+// CurrentContext lets a conversation cancel an in-progress connection to
+// the agents' provider when the conversation is closed.
+func (w *Workers) CurrentContext(ctx context.Context) (agent.Workers, error) {
+	if err := ctx.Err(); err != nil {
+		return agent.Workers{}, err
+	}
+	cfg := w.config()
+	sc := cfg.Subagents
 	level, _ := effort.Parse(sc.Effort)
 	out := agent.Workers{Effort: level}
 	if sc.Provider == "" && sc.Model == "" {
 		out.Parallel = parallelFor(w.active().Provider.Preset, sc.MaxParallel)
 		return out, nil
 	}
-	conn, kept, err := w.connect(sc)
+	conn, kept, err := w.connect(ctx, cfg)
 	if err != nil {
 		return agent.Workers{}, err
 	}
@@ -70,10 +82,11 @@ func (w *Workers) Current() (agent.Workers, error) {
 // Note tells the model what its agents run on, from the config alone:
 // connecting just to say so would make the first message wait.
 func (w *Workers) Note() string {
-	sc := w.cfg.Subagents
+	cfg := w.config()
+	sc := cfg.Subagents
 	active := w.active()
 	name, p := active.Name, active.Provider
-	if q := w.cfg.Providers[sc.Provider]; q != nil {
+	if q := cfg.Providers[sc.Provider]; q != nil {
 		name, p = sc.Provider, *q
 	}
 	model := p.Model
@@ -93,35 +106,41 @@ func (w *Workers) Note() string {
 // connect returns the connection of the agents' provider, with their model,
 // and the context size the config keeps for that model: 0 when it keeps
 // none, and the server's word counts.
-func (w *Workers) connect(sc config.Subagents) (conn *Conn, kept int, err error) {
+func (w *Workers) connect(ctx context.Context, cfg config.Config) (conn *Conn, kept int, err error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	name, model := sc.Provider, sc.Model
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	name, model := cfg.Subagents.Provider, cfg.Subagents.Model
 	var p config.Provider
 	switch {
 	case name == "":
 		active := w.active()
 		name, p = active.Name, active.Provider
-	case w.cfg.Providers[name] == nil:
+	case cfg.Providers[name] == nil:
 		return nil, 0, fmt.Errorf("subagents.provider names %q, which isn't a configured provider", name)
 	default:
-		p = *w.cfg.Providers[name]
+		p = *cfg.Providers[name]
 	}
 	// Another model than the provider's own has its own context size, not
 	// the provider's.
 	p = p.WithModel(model)
-	if q := w.cfg.Providers[name]; q != nil {
+	if q := cfg.Providers[name]; q != nil {
 		// The config has the size kept for the model as it is now; the
 		// conversation's connection, as it was when the session connected.
 		p.ContextWindow = q.KeptContext(p.Model)
 	}
-	if key := name + "\x00" + p.Model; w.conn == nil || w.key != key {
-		conn, err := Connect(context.Background(), name, p, w.getenv)
+	// A changed address, key or pin needs a new connection; the sizes don't.
+	made := p
+	made.ContextWindow, made.AutoCompactTokens, made.Models = 0, nil, nil
+	if w.conn == nil || w.conn.Name != name || !reflect.DeepEqual(w.made, made) {
+		conn, err := Connect(ctx, name, p, w.getenv)
 		if err != nil {
 			return nil, 0, err
 		}
 		w.secret(conn.APIKey)
-		w.conn, w.key = conn, key
+		w.conn, w.made = conn, made
 	}
 	return w.conn, p.ContextWindow, nil
 }

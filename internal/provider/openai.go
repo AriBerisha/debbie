@@ -76,6 +76,19 @@ func NewOpenAI(name string, p *config.Provider, apiKey string) (*OpenAI, error) 
 // Model returns the model that requests ask for.
 func (o *OpenAI) Model() string { return o.model }
 
+// Snapshot pins the current model and capabilities for a separate conversation.
+// The transport and immutable configuration are safe to reuse across sessions.
+func (o *OpenAI) Snapshot() *OpenAI {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return &OpenAI{
+		name: o.name, client: o.client, baseURL: o.baseURL, model: o.model, apiKey: o.apiKey,
+		opts: o.opts, streamIdle: o.streamIdle, redactor: o.redactor, responses: o.responses,
+		effortLevels: o.effortLevels, preserves: o.preserves, router: o.router,
+		askedLevels: o.askedLevels, noSummary: o.noSummary,
+	}
+}
+
 // KeepsReasoning says whether a reply's reasoning goes back with the turn's
 // later requests: the Responses API's reasoning items do, Chat Completions'
 // reasoning as reasoningMode says.
@@ -692,8 +705,6 @@ func (o *OpenAI) props(ctx context.Context, path string) (ServerInfo, string, er
 	}, body.Role, nil
 }
 
-// serverRoot strips the API version from a base URL such as
-// http://host:8084/v1.
 // Health asks llama-server or vLLM whether the server is ready to serve:
 // GET /health at the server root. Other servers usually answer 404.
 func (o *OpenAI) Health(ctx context.Context) error {
@@ -714,6 +725,8 @@ func (o *OpenAI) Health(ctx context.Context) error {
 	return nil
 }
 
+// serverRoot strips the API version from a base URL such as
+// http://host:8084/v1.
 func serverRoot(baseURL string) string {
 	return strings.TrimSuffix(strings.TrimRight(baseURL, "/"), "/v1")
 }

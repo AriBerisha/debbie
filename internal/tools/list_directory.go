@@ -41,12 +41,9 @@ func (ListDirectory) Prepare(ctx context.Context, env *Env, args Args) (*Call, e
 		call.Outside, call.SessionKey = []string{abs}, OutsideReadKey
 	}
 	call.Run = func(ctx context.Context) (Result, error) {
-		fi, err := os.Stat(abs)
+		err := checkDir(abs, shown)
 		if err != nil {
-			return Result{}, fmt.Errorf("%s: %w", shown, err)
-		}
-		if !fi.IsDir() {
-			return Result{}, fmt.Errorf("%s is a file, not a directory; use read_file", shown)
+			return Result{}, err
 		}
 		type entry struct {
 			name string

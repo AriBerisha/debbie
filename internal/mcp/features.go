@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+
+	"debbie/internal/tools"
 )
 
 // Prompts and resources (SPEC §22): a server's prompts become slash
@@ -360,13 +362,5 @@ func (m *Manager) ReadResource(ctx context.Context, server, uri string) (string,
 	if err != nil {
 		return "", fmt.Errorf("the MCP server %s: %s", server, m.redact(err.Error()))
 	}
-	return wrapResource(server, uri, m.redact(text)), nil
-}
-
-const untrustedResourceTag = "untrusted_mcp_resource"
-
-func wrapResource(server, uri, text string) string {
-	text = strings.ReplaceAll(text, "<"+untrustedResourceTag, "&lt;"+untrustedResourceTag)
-	text = strings.ReplaceAll(text, "</"+untrustedResourceTag, "&lt;/"+untrustedResourceTag)
-	return fmt.Sprintf("<%s server=%q uri=%q>\n%s\n</%s>", untrustedResourceTag, server, printable(uri, 300), text, untrustedResourceTag)
+	return tools.Untrusted("untrusted_mcp_resource", m.redact(text), "server", server, "uri", printable(uri, 300)), nil
 }

@@ -29,7 +29,7 @@ func hostCommand(origin string, stdin io.Reader, stdout, stderr io.Writer) int {
 // browserUsage describes the browser subcommand.
 func browserUsage() string {
 	n := app.Name
-	return "usage: " + n + " browser install [--dev]   write the Chrome extension and register its host\n" +
+	return "usage: " + n + " browser install           write the Chrome extension and register its host\n" +
 		"       " + n + " browser status            check each part of the install\n" +
 		"       " + n + " browser uninstall         remove the extension's files and the host\n\n" +
 		"The extension lets a session with web access on (/web safe) open and read pages\n" +

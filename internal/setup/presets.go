@@ -50,6 +50,17 @@ var Presets = []Preset{
 		KeyEnv: "MOONSHOT_API_KEY", Cloud: true, KeysURL: "https://platform.kimi.ai/console/api-keys", KeyPrefix: "sk-"},
 }
 
+// sameKind reports whether a provider is of a preset's kind, so that the
+// setup may start from the address, key and model it has: the same service,
+// or any two servers of the user's own.
+func sameKind(p *config.Provider, preset Preset) bool {
+	was, known := FindPreset(p.Preset)
+	if !known && p.Adapter != config.AdapterOpenAI {
+		return p.Adapter == preset.Adapter // written by hand, for Claude or OpenAI
+	}
+	return was.ID == preset.ID || !was.Cloud && !preset.Cloud
+}
+
 // FindPreset returns the preset with the given ID. An unknown or empty ID
 // gives the generic OpenAI-compatible preset, with ok false.
 func FindPreset(id string) (Preset, bool) {

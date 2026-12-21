@@ -67,7 +67,7 @@ type SubagentWatcher interface {
 // that comes while none runs. Any other host runs them while the call waits.
 type BackgroundHost interface {
 	// BackgroundDone says a background agent's report waits for the model
-	// (Session.ReportsMessage). It is called from the agent's goroutine.
+	// (Session.SendReports). It is called from the agent's goroutine.
 	BackgroundDone(description string)
 }
 
@@ -94,12 +94,14 @@ func (a *Subagent) Tell(text string) {
 		return
 	}
 	a.busy = true
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(a.tool.lifetime)
 	a.cancel = cancel
 	go func() {
 		defer cancel()
+		a.host.queued()
 		if err := a.tool.acquire(ctx); err != nil {
 			a.idle()
+			a.host.end(stopReason(ctx, err))
 			return
 		}
 		defer a.tool.gate.release()
@@ -227,8 +229,9 @@ type TaskTool struct {
 	system   func(full bool) string
 	workers  func() (Workers, error)
 	maxTurns int
-	gate     slotGate
-	approve  sync.Mutex // one subagent's approval prompt at a time
+	gate     *slotGate
+	lifetime context.Context // background work can outlive a turn, but not its session
+	approve  sync.Mutex      // one subagent's approval prompt at a time
 	ids      atomic.Int64
 }
 
@@ -236,7 +239,15 @@ type TaskTool struct {
 // system prompt; workers says what they run on, read as each one starts;
 // each runs for at most maxTurns requests.
 func NewTaskTool(parent *Session, system func(full bool) string, workers func() (Workers, error), maxTurns int) *TaskTool {
-	return &TaskTool{parent: parent, system: system, workers: workers, maxTurns: max(1, maxTurns)}
+	return &TaskTool{parent: parent, system: system, workers: workers, maxTurns: max(1, maxTurns),
+		lifetime: context.Background(), gate: &slotGate{}}
+}
+
+// Alongside gives an independent session its own cancellation boundary and
+// shares only the concurrency limit. Approval queues and tool IDs stay local.
+// Call this before registering the new tool.
+func (t *TaskTool) Alongside(ctx context.Context, other *TaskTool) {
+	t.lifetime, t.gate = ctx, other.gate
 }
 
 // acquire waits for a free slot.
@@ -309,7 +320,7 @@ func (t *TaskTool) run(ctx context.Context, desc, task string, full, background 
 	h.update()
 	if background {
 		// Its context isn't the turn's: the turn may end long before it does.
-		bctx, cancel := context.WithCancel(context.Background())
+		bctx, cancel := context.WithCancel(t.lifetime)
 		a.mu.Lock()
 		a.cancel = cancel
 		a.mu.Unlock()
@@ -325,7 +336,7 @@ func (t *TaskTool) run(ctx context.Context, desc, task string, full, background 
 				report = fmt.Sprintf("[Background agent %d, %q, failed: %s]", id, desc, t.parent.redact(err.Error()))
 			}
 			if out.Tainted {
-				t.parent.taint()
+				t.parent.Taint()
 			}
 			if t.parent.report(gen, report) {
 				bg.BackgroundDone(desc)
@@ -558,6 +569,14 @@ func (h *subHost) ToolEnd(run *ToolRun) {
 	if h.show != nil {
 		h.show.ToolEnd(run)
 	}
+}
+
+// queued shows a follow-up waiting for a slot after the original task ended.
+func (h *subHost) queued() {
+	h.mu.Lock()
+	h.state.Waiting, h.state.Done, h.state.Err, h.state.Started = true, false, "", time.Time{}
+	h.mu.Unlock()
+	h.update()
 }
 
 // restart records that the subagent got a slot and works.

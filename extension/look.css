@@ -12,7 +12,7 @@
   --seg: #edf4f2;
   --deep: #1d6159;
   --accent: #23786f;
-  --accent-text: #ffffff;
+  --on-fill: #e8f6f3; /* text on a surface of --deep or --danger */
   --accent-soft: #edf4f2;
   --ok: #23786f;
   --ok-soft: #e2f1ed;
@@ -39,7 +39,7 @@
     --seg: #173b37;
     --deep: #7ccfc3;
     --accent: #7ccfc3;
-    --accent-text: #12302d;
+    --on-fill: #12302d;
     --accent-soft: #173b37;
     --ok: #7ccfc3;
     --ok-soft: #173b37;
@@ -97,7 +97,7 @@ button {
   padding: 6px 13px;
   transition: background-color 0.15s, border-color 0.15s, color 0.15s;
 }
-button.primary { background: var(--deep); color: #e8f6f3; }
+button.primary { background: var(--deep); color: var(--on-fill); }
 button.primary:hover { filter: brightness(1.1); }
 button.ghost { background: transparent; color: var(--text); border-color: var(--line); }
 button.ghost:hover { border-color: var(--accent); color: var(--accent); }

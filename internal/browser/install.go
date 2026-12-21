@@ -17,11 +17,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
-	"time"
 
 	"debbie/extension"
 	"debbie/internal/app"
 	"debbie/internal/config"
+	"debbie/internal/install"
 )
 
 // Installer installs the extension and its native messaging host (SPEC
@@ -380,51 +380,15 @@ func withKey(manifest, pub []byte) ([]byte, error) {
 	return out, nil
 }
 
-// copyHost copies the binary to the host's place. A host Chrome runs can't
-// be overwritten on Windows, but it can be renamed: the old copy moves
-// aside, and is removed by a later install once nothing runs it.
+// copyHost copies the binary to the host's place, unless it is there.
 func (in *Installer) copyHost() error {
 	if err := os.MkdirAll(in.HostDir(), 0o755); err != nil {
 		return err
 	}
-	target := in.HostExe()
-	if same, err := sameFile(in.Exe, target); err == nil && same {
+	if same, err := sameFile(in.Exe, in.HostExe()); err == nil && same {
 		return nil
 	}
-	src, err := os.Open(in.Exe)
-	if err != nil {
-		return err
-	}
-	defer src.Close()
-	tmp, err := os.CreateTemp(in.HostDir(), ".host-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(tmp.Name())
-	if _, err := io.Copy(tmp, src); err != nil {
-		tmp.Close()
-		return err
-	}
-	if err := tmp.Close(); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp.Name(), 0o755); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
-		aside := fmt.Sprintf("%s.old-%d", target, time.Now().UnixNano())
-		if os.Rename(target, aside) != nil {
-			return err
-		}
-		if err := os.Rename(tmp.Name(), target); err != nil {
-			return err
-		}
-	}
-	old, _ := filepath.Glob(target + ".old-*")
-	for _, p := range old {
-		os.Remove(p) // fails while Chrome still runs it
-	}
-	return nil
+	return install.Place(in.Exe, in.HostExe())
 }
 
 // sameFile reports whether two files hold the same bytes.

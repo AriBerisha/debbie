@@ -21,7 +21,7 @@ func (w *Wizard) askAutoCompact(prov *config.Provider, old *config.Provider) err
 	}
 	var choices []choice
 	add := func(tokens int, detail string) {
-		if tokens <= 0 || slices.ContainsFunc(choices, func(c choice) bool { return c.tokens == tokens }) {
+		if tokens < config.MinAutoCompactTokens || slices.ContainsFunc(choices, func(c choice) bool { return c.tokens == tokens }) {
 			return
 		}
 		choices = append(choices, choice{tokens, detail})
@@ -48,10 +48,10 @@ func (w *Wizard) askAutoCompact(prov *config.Provider, old *config.Provider) err
 			c.Default = i
 		}
 	}
-	c.Options = append(c.Options, Option{Label: "Never", Detail: "/compact compacts it when you ask", Key: "never"})
-	if def == 0 {
-		c.Default = len(c.Options) - 1
+	if def < config.MinAutoCompactTokens { // never, or a context too small for a point
+		c.Default = len(c.Options)
 	}
+	c.Options = append(c.Options, Option{Label: "Never", Detail: "/compact compacts it when you ask", Key: "never"})
 	for {
 		i, typed, err := pick(w.P, c)
 		if err != nil {

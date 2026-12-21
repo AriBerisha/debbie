@@ -65,11 +65,11 @@ type CompactResult struct {
 	Trimmed string
 }
 
-// EstimateTokens guesses the size of messages in tokens, from their length.
 // imageTokens is about what an image costs a vision model: a screenshot of
 // 1280 by 800 pixels is a thousand to two thousand tokens.
 const imageTokens = 1500
 
+// EstimateTokens guesses the size of messages in tokens, from their length.
 func EstimateTokens(msgs []provider.Message) int { return estimate(msgs, true) }
 
 // Size guesses the size of the conversation in tokens as the session's
@@ -195,15 +195,18 @@ func (s *Session) Compact(ctx context.Context, focus string, contextWindow int, 
 		return res, err
 	}
 	s.setHistory(compacted, true)
-	s.afterCompact()
+	s.afterCompact(res)
 	return res, nil
 }
 
-// afterCompact forgets what the summary took the place of.
-func (s *Session) afterCompact() {
-	clear(s.callIDs)
+// afterCompact has the model told again what the notes said, which went
+// with the conversation; one that was only trimmed still has them.
+func (s *Session) afterCompact(res CompactResult) {
+	if res.Trimmed != "" {
+		return
+	}
 	s.mu.Lock()
-	s.pushSaid, s.noteSaid = false, "" // the notes went with the conversation
+	s.told = told{}
 	s.mu.Unlock()
 }
 
@@ -615,12 +618,15 @@ func (t *turn) compactIfFull(ctx context.Context, r reply) {
 		}
 		return
 	}
-	s.afterCompact()
+	s.afterCompact(res)
+	t.compactWait = compactRounds
+	// What it read went with the conversation: reading it again is no stall.
+	t.stall = 0
+	clear(t.seen)
 	if res.Trimmed != "" {
 		// No summary: the conversation went on as it was, less the output of
 		// older calls, its latest rounds as they were.
 		t.msgs = compacted
-		t.compactWait = compactRounds
 		s.setHistory(t.msgs, true)
 		if w != nil {
 			w.Compacted(res, nil)
@@ -631,10 +637,6 @@ func (t *turn) compactIfFull(ctx context.Context, r reply) {
 	carryOn := s.userMessage(prompt.CompressionContinue(rounds(tail)))
 	carryOn.Parts[0].Hidden = true // the user wrote none of it
 	t.msgs = append(compacted, carryOn)
-	t.compactWait = compactRounds
-	// What it read went with the conversation: reading it again is no stall.
-	t.stall = 0
-	clear(t.seen)
 	s.setHistory(t.msgs, true)
 	res.After = s.tokens(t.msgs, true)
 	if w != nil {

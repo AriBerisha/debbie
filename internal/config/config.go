@@ -83,6 +83,7 @@ type Config struct {
 	Shell                   Shell                `json:"shell"`
 	TrustedInstructionFiles map[string]string    `json:"trusted_instruction_files"`
 	Web                     Web                  `json:"web"`
+	RC                      RemoteControl        `json:"rc,omitzero"`
 	// TUI chooses the interactive UI: "fullscreen", the default, or
 	// "classic", line mode.
 	TUI string `json:"tui,omitempty"`
@@ -414,6 +415,9 @@ func (c *Config) SecretEnvNames() []string {
 // getenv.
 func (c *Config) Secrets(getenv func(string) string) []string {
 	var secrets []string
+	if c.RC.OTPSecret != "" {
+		secrets = append(secrets, c.RC.OTPSecret)
+	}
 	for _, name := range sortedKeys(c.Providers) {
 		if p := c.Providers[name]; p != nil && p.APIKey != "" {
 			secrets = append(secrets, p.APIKey)

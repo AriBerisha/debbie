@@ -477,7 +477,7 @@ func (t Screenshot) Prepare(_ context.Context, _ *tools.Env, args tools.Args) (*
 				return tools.Result{}, err
 			}
 			if w.Minimized {
-				return tools.Result{}, fmt.Errorf("the window %q is minimized: restore it first, as from the taskbar or the dock", w.Title)
+				return tools.Result{}, fmt.Errorf("the window %q is minimized: desktop_focus restores it", w.Title)
 			}
 			title := fmt.Sprintf("%q (%s)", w.Title, orDash(w.App))
 			res, err := t.d.take(ctx, be, w.ID, title, rect{})

@@ -24,8 +24,8 @@ type Conn struct {
 	// AutoCompact is the context size at which the conversation is
 	// compacted (Manager.AutoCompactFor); the program fills it in.
 	AutoCompact int
-	// Reported is the context size the server reported for the model the
-	// last SetModel switched to; 0 when it said none.
+	// Reported is the context size the server reported for this model,
+	// independent of a smaller window chosen by the user. 0 when unknown.
 	Reported int
 }
 
@@ -58,6 +58,7 @@ func Connect(ctx context.Context, name string, p config.Provider, getenv func(st
 		sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		if info, err := a.ServerInfo(sctx); err == nil {
 			c.EffortLevels = info.EffortLevels
+			c.Reported = info.ContextWindow
 			a.SetEffortLevels(info.EffortLevels)
 			if c.ContextWindow == 0 {
 				c.ContextWindow = info.ContextWindow
@@ -78,8 +79,11 @@ func Connect(ctx context.Context, name string, p config.Provider, getenv func(st
 			a.SetModel(model)
 		}
 		for _, m := range models {
-			if m.ID == p.Model && c.ContextWindow == 0 {
-				c.ContextWindow = m.ContextWindow
+			if m.ID == p.Model && c.Reported == 0 {
+				c.Reported = m.ContextWindow
+				if c.ContextWindow == 0 {
+					c.ContextWindow = m.ContextWindow
+				}
 			}
 		}
 	}
@@ -138,7 +142,7 @@ func (c *Conn) SetModel(ctx context.Context, model string) (warning string, err 
 			warning = fmt.Sprintf("%s doesn't list the model %s; using it anyway", c.Name, model)
 		}
 		a.SetModel(model)
-		c.Provider.Model = model
+		c.Provider.Model, c.EffortLevels = model, a.EffortLevels()
 	case *provider.Anthropic:
 		dctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 		info, err := a.Describe(dctx, model)

@@ -280,15 +280,21 @@ func expandMentions(text string, attach func(string) (tools.Attachment, error),
 			}
 			continue
 		}
-		blocks = append(blocks, fmt.Sprintf("<attached_file path=%q lines=\"%d\">\n%s\n</attached_file>", a.Path, a.Lines, a.Text))
-		size := fmt.Sprintf("%d line%s", a.Lines, pluralS(a.Lines))
-		if a.Lines == 0 && strings.HasPrefix(a.Text, "[") {
-			size = "an image"
-		}
-		notes = append(notes, attached{text: "attached " + a.Path + " · " + size, ok: true})
+		block, note := fileAttachment(a)
+		blocks = append(blocks, block)
+		notes = append(notes, note)
 	}
 	if len(blocks) == 0 {
 		return text, notes
 	}
 	return text + "\n\n" + strings.Join(blocks, "\n\n"), notes
+}
+
+func fileAttachment(a tools.Attachment) (string, attached) {
+	block := fmt.Sprintf("<attached_file path=%q lines=\"%d\">\n%s\n</attached_file>", a.Path, a.Lines, a.Text)
+	size := fmt.Sprintf("%d line%s", a.Lines, pluralS(a.Lines))
+	if a.Lines == 0 && strings.HasPrefix(a.Text, "[") {
+		size = "an image"
+	}
+	return block, attached{text: "attached " + a.Path + " · " + size, ok: true}
 }

@@ -69,6 +69,12 @@ func (c *chat) AskUser(ctx context.Context, qs []agent.Question) ([]agent.Answer
 // AskUser puts the questions in a panel and waits for the answers
 // (agent.Asker).
 func (f *fullscreen) AskUser(ctx context.Context, qs []agent.Question) ([]agent.Answer, bool, error) {
+	select {
+	case f.promptSlot <- struct{}{}:
+		defer func() { <-f.promptSlot }()
+	case <-ctx.Done():
+		return nil, false, ctx.Err()
+	}
 	reply := make(chan askReply, 1)
 	f.post(func() {
 		// The call shows as asking, as an approval does, rather than as
@@ -105,13 +111,13 @@ type askReply struct {
 // it when there are several, and then a last tab to look the answers over
 // and send them.
 type askPanel struct {
+	listing
 	qs      []agent.Question
 	pickers []*picker
 	done    []bool // the questions answered
 	at      int    // the tab shown; len(qs) is the review
 	send    int    // on the review: 0 sends the answers, 1 doesn't
 	reply   chan askReply
-	owners  []int // the entry each row drawn shows, or -1
 }
 
 func newAskPanel(qs []agent.Question, reply chan askReply) *askPanel {
@@ -194,10 +200,10 @@ func (a *askPanel) next() {
 }
 
 func (a *askPanel) click(f *fullscreen, row int) bool {
-	if row < 0 || row >= len(a.owners) || a.owners[row] < 0 {
+	i := a.shows(row)
+	if i < 0 {
 		return false
 	}
-	i := a.owners[row]
 	if a.reviewing() {
 		a.send = i
 		return a.key(f, keyPress{k: keyEnter})
@@ -221,55 +227,33 @@ func (a *askPanel) paste(f *fullscreen, text string) {
 	}
 }
 
-func (a *askPanel) rows(f *fullscreen, width int) (rows [][]span) {
-	defer func() { // an indent can be wider than a narrow screen
-		for i := range rows {
-			rows[i] = cut(rows[i], width)
-		}
-	}()
-	a.owners = a.owners[:0]
-	add := func(owner int, rs ...[]span) {
-		for _, r := range rs {
-			rows = append(rows, r)
-			a.owners = append(a.owners, owner)
-		}
-	}
+func (a *askPanel) rows(f *fullscreen, width int) [][]span {
 	sym := f.term.sym()
-	add(-1, rule(width))
+	a.begin(width)
 	if tabs := a.tabs(sym); tabs != nil {
-		add(-1, cut(tabs, width))
+		a.add(-1, tabs)
 	}
-	selected := look{fg: inkCyan, bold: true}
 	if a.reviewing() {
-		add(-1, []span{plain(" "), styled("Look over your answers", look{bold: true})})
+		a.add(-1, []span{plain(" "), styled("Look over your answers", look{bold: true})})
 		for i, q := range a.qs {
-			add(-1, wrap([]span{plain(q.Text)}, width, []span{plain(" " + sym.bullet + " ")}, []span{plain("   ")})...)
+			a.add(-1, wrap([]span{plain(q.Text)}, width, []span{plain(" " + sym.bullet + " ")}, []span{plain("   ")})...)
 			answer := inked("(not answered)", inkYellow)
 			if a.done[i] {
 				answer = inked(askWords(askAnswer(a.pickers[i])), inkCyan)
 			}
-			add(-1, wrap([]span{answer}, width, []span{grayed("   → ")}, []span{plain("     ")})...)
+			a.add(-1, wrap([]span{answer}, width, []span{grayed("   → ")}, []span{plain("     ")})...)
 		}
-		for i, label := range []string{"Send the answers", "Cancel"} {
-			mark, l := "   ", look{}
-			if i == a.send {
-				mark, l = " "+sym.pointer+" ", selected
-			}
-			add(i, wrap([]span{styled(fmt.Sprintf("%s%d. %s", mark, i+1, label), l)}, width, nil, []span{plain("      ")})...)
-		}
-		add(-1, wrap([]span{grayed("   ↑↓ to move · Enter to choose · ←→ for the questions · Esc to cancel")}, width, nil, nil)...)
-		return rows
+		a.addOptions(f, []string{"Send the answers", "Cancel"}, a.send)
+		a.add(-1, wrap([]span{grayed("   ↑↓ to move · Enter to choose · ←→ for the questions · Esc to cancel")}, width, nil, nil)...)
+		return a.drawn
 	}
 	p := a.pickers[a.at]
-	add(-1, wrap([]span{styled(p.question, look{bold: true})}, width, []span{plain(" ")}, []span{plain(" ")})...)
+	a.text(styled(p.question, look{bold: true}))
 	cursor := styled(" ", look{reverse: true})
 	for i := range p.count() {
 		head := p.head(i, sym)
 		indent := []span{plain(strings.Repeat(" ", textWidth(head)))}
-		l := look{}
-		if i == p.sel {
-			l = selected
-		}
+		_, l := f.marker(i == p.sel)
 		if i == len(p.options) { // the answer of one's own
 			var line []span
 			switch {
@@ -282,21 +266,21 @@ func (a *askPanel) rows(f *fullscreen, width int) (rows [][]span) {
 			default:
 				line = []span{plain(head + string(p.typed))}
 			}
-			add(i, wrap(line, width, nil, indent)...)
+			a.add(i, wrap(line, width, nil, indent)...)
 			continue
 		}
 		o := p.options[i]
-		add(i, wrap([]span{styled(head, l), styled(o.Label, l)}, width, nil, indent)...)
+		a.add(i, wrap([]span{styled(head, l), styled(o.Label, l)}, width, nil, indent)...)
 		if o.Detail != "" {
-			add(i, wrap([]span{grayed(o.Detail)}, width, indent, indent)...)
+			a.add(i, wrap([]span{grayed(o.Detail)}, width, indent, indent)...)
 		}
 	}
 	hint := p.hint()
 	if len(a.qs) > 1 {
 		hint += " · ←→ for the other questions"
 	}
-	add(-1, wrap([]span{grayed("   " + hint)}, width, nil, nil)...)
-	return rows
+	a.add(-1, wrap([]span{grayed("   " + hint)}, width, nil, nil)...)
+	return a.drawn
 }
 
 // tabs draws a tab for each question, and the review's, when there are

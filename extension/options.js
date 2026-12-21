@@ -21,7 +21,7 @@ async function sites() {
 function statusParts(c) {
   if (c.state === "offline") {
     const p = el("p", "", "Chrome can't reach debbie" + (c.hostError ? ` (${c.hostError})` : "") + ". Set it up from a debbie session with ");
-    p.append(command("/browser install"), document.createTextNode(", then reload this extension."));
+    p.append(command("/web browser install"), document.createTextNode(", then reload this extension."));
     return [p];
   }
   if (c.state === "ready") {

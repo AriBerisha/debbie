@@ -1,0 +1,356 @@
+<!doctype html>
+<html lang="en" data-theme="cozy">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="referrer" content="no-referrer">
+  <meta name="theme-color" content="#d3e8e3">
+  <title>Debbie · Remote</title>
+  <link rel="icon" href="/debbie.svg">
+  <link rel="stylesheet" href="/style.css">
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+  <svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+    <symbol id="layers" viewBox="0 0 24 24"><path d="m2 7 10-5 10 5-10 5Zm0 5 10 5 10-5M2 17l10 5 10-5"/></symbol>
+    <symbol id="compress" viewBox="0 0 24 24"><path d="M4 10h6V4m0 6L3 3m17 11h-6v6m0-6 7 7M15 3h4a2 2 0 0 1 2 2v4M3 15v4a2 2 0 0 0 2 2h4"/></symbol>
+    <symbol id="glint" viewBox="0 0 24 24"><path d="M10 3c.6 6.3 2.7 8.4 9 9-6.3.6-8.4 2.7-9 9-.6-6.3-2.7-8.4-9-9 6.3-.6 8.4-2.7 9-9Zm9-2v6m-3-3h6"/></symbol>
+    <symbol id="console" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3.2"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="signal" viewBox="0 0 24 24"><path d="M3 19v-2m6 2v-6m6 6V9m6 10V5" stroke-width="3"/></symbol>
+    <symbol id="offline" viewBox="0 0 24 24"><path d="M3 19v-2m6 2v-6m6-2V9m6 6V5M3 3l18 18"/></symbol>
+    <symbol id="working" viewBox="0 0 24 24"><path d="M12 3v4m6.36-1.36-2.83 2.83M21 12h-4" stroke-width="2.5"/><path d="m18.36 18.36-2.83-2.83M12 21v-4m-6.36 1.36 2.83-2.83" opacity=".6" stroke-width="2.5"/><path d="M3 12h4M5.64 5.64l2.83 2.83" opacity=".32" stroke-width="2.5"/></symbol>
+    <symbol id="waiting" viewBox="0 0 24 24"><path d="M12 8v5m0 3v.1"/><circle cx="12" cy="12" r="9"/></symbol>
+    <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12c5.6-9.5 14.4-9.5 20 0-5.6 9.5-14.4 9.5-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+    <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></symbol>
+    <symbol id="shield" viewBox="0 0 24 24"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5L12 2Z"/><path d="m8.5 11.5 2.5 2.6 4.8-5"/></symbol>
+    <symbol id="angle" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></symbol>
+    <symbol id="files-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M14 4v16"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 12h6M9 16h4"/></symbol>
+    <symbol id="source" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5m-4-13-3 16"/></symbol>
+    <symbol id="picture" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="3"/><path d="m3 17 5-5 4 4 4-5 5 6"/><circle cx="9" cy="8" r="1.3"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><path d="m4 6 6 6-6 6m9 0h7"/></symbol>
+    <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3M12 14v3"/></symbol>
+    <symbol id="menu" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1.15" fill="currentColor"/><circle cx="12" cy="12" r="1.15" fill="currentColor"/><circle cx="19" cy="12" r="1.15" fill="currentColor"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></symbol>
+    <symbol id="plus" viewBox="0 0 24 24"><path d="M5 12h14M12 5v14"/></symbol>
+    <symbol id="send" viewBox="0 0 24 24"><path d="M12 20V4m-7 7 7-7 7 7"/></symbol>
+    <symbol id="stop" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor"/></symbol>
+    <symbol id="down" viewBox="0 0 24 24"><path d="M12 4v16m7-7-7 7-7-7"/></symbol>
+    <symbol id="chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M20 12H4m7 7-7-7 7-7"/></symbol>
+    <symbol id="copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="13" rx="2"/><path d="M15 5c0-1-.8-2-2-2H5a2 2 0 0 0-2 2v9c0 1 .8 2 2 2"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3"/></symbol>
+    <symbol id="check" viewBox="0 0 24 24"><path d="m4 12 5 5L20 6"/></symbol>
+    <symbol id="search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 10a8 8 0 1 0-.4 5M20 4v6h-6"/></symbol>
+    <symbol id="slash" viewBox="0 0 24 24"><rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m14 8-4 8"/></symbol>
+    <symbol id="spark" viewBox="0 0 24 24"><path d="M2 8q2.5 0 5-2t5 0 5 0 5-2M2 13q2.5 0 5-2t5 0 5 0 5-2M2 18q2.5 0 5-2t5 0 5 0 5-2" stroke-width="2.5"/></symbol>
+    <symbol id="exit" viewBox="0 0 24 24"><path d="M10 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h4m-1-8h12m-5-5 5 5-5 5"/></symbol>
+    <symbol id="sessions-icon" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M10 4v16"/></symbol>
+    <symbol id="thread" viewBox="0 0 24 24"><path d="M20.5 11a8.5 8.5 0 1 1-15 5.4L4 21l4.5-1.6A8.5 8.5 0 0 1 20.5 11z"/></symbol>
+    <symbol id="branch" viewBox="0 0 24 24"><path d="M6 8v8m1 0q11 0 11-8"/><circle cx="6" cy="5" r="2.5"/><circle cx="18" cy="5" r="2.5"/><circle cx="6" cy="19" r="2.5"/></symbol>
+    <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="edit" viewBox="0 0 24 24"><path d="m4 16 12-12q1-1 2 0l2 2q1 1 0 2L8 20l-5 1zM14 6l4 4"/></symbol>
+  </svg>
+
+  <!-- One shoreline in page coordinates. Opening a pane never moves it. -->
+  <svg class="shore" aria-hidden="true" viewBox="0 0 1440 420" preserveAspectRatio="none">
+    <defs>
+      <linearGradient id="shoal" x2="0" y2="1">
+        <stop stop-color="#5baf9d" stop-opacity=".11"/>
+        <stop offset="1" stop-color="#459d92" stop-opacity=".3"/>
+      </linearGradient>
+      <linearGradient id="tide" x2="1" y2=".1">
+        <stop stop-color="#3d9c91" stop-opacity=".26"/>
+        <stop offset=".48" stop-color="#a1d2c3" stop-opacity=".1"/>
+        <stop offset="1" stop-color="#439b94" stop-opacity=".25"/>
+      </linearGradient>
+      <linearGradient id="foam" x2="0" y2="1">
+        <stop stop-color="#fbfff4" stop-opacity=".56"/>
+        <stop offset=".7" stop-color="#ebfffa" stop-opacity=".04"/>
+      </linearGradient>
+      <path id="beach" d="M-5 13C83 120 180 83 268 183S452 216 565 264S800 313 917 251S1073 269 1179 210S1356 197 1445 64V430H-5Z"/>
+      <path id="swell" d="M-5 92C101 183 149 107 267 208S472 241 572 291S821 332 956 283S1112 306 1226 227S1362 234 1445 147V430H-5Z"/>
+      <path id="current" d="M-5 163C101 260 194 161 302 246S510 326 634 327S797 333 920 315S1102 298 1180 270S1320 266 1445 194V430H-5Z"/>
+      <path id="deep" d="M-5 253C131 330 167 220 355 306S669 329 809 366S1109 306 1219 334S1371 288 1445 274V430H-5Z"/>
+      <path id="eddy" d="M-5 310C131 383 195 261 378 361S732 349 862 411S1139 341 1253 378S1381 360 1445 322V430H-5Z"/>
+    </defs>
+    <g fill="none" stroke="#397e77" stroke-opacity=".15">
+      <use href="#beach" y="-25"/><use href="#beach" y="-12"/>
+    </g>
+    <use href="#beach" fill="url(#shoal)" stroke="#f2fff7" stroke-opacity=".85" stroke-width="1.6"/>
+    <use href="#beach" y="14" fill="none" stroke="#499b8e" stroke-opacity=".19"/>
+    <use href="#swell" y="-10" fill="none" stroke="#f3fffc" stroke-opacity=".55"/>
+    <use href="#swell" fill="url(#tide)"/>
+    <use href="#swell" y="15" fill="url(#foam)" opacity=".64"/>
+    <use href="#current" y="-13" fill="none" stroke="#23796f" stroke-opacity=".21"/>
+    <use href="#current" fill="url(#shoal)" stroke="#f4fff9" stroke-opacity=".85"/>
+    <use href="#current" y="11" fill="none" stroke="#e8fff9" stroke-opacity=".58"/>
+    <use href="#deep" y="-11" fill="none" stroke="#33877d" stroke-opacity=".22"/>
+    <use href="#deep" fill="url(#tide)" stroke="#fbfff5" stroke-opacity=".78"/>
+    <use href="#deep" y="12" fill="url(#foam)" opacity=".55"/>
+    <use href="#eddy" fill="url(#tide)" stroke="#e9fffa" stroke-opacity=".72"/>
+    <use href="#eddy" y="18" fill="none" stroke="#edfdf8" stroke-opacity=".39"/>
+    <use href="#eddy" y="48" fill="url(#tide)"/>
+  </svg>
+
+  <noscript>Enable JavaScript to open your private pairing link.</noscript>
+  <main id="gate" class="gate" hidden>
+    <section>
+      <span class="brand" role="img" aria-label="Debbie"></span>
+      <div class="gate-card">
+        <div class="gate-icon"><svg class="icon"><use href="#lock"/></svg></div>
+        <h1 id="gateTitle"></h1>
+        <p id="gateText"></p>
+        <form id="pairForm" hidden>
+          <label for="code" class="sr">Six-digit authenticator code</label>
+          <input name="code" id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required>
+          <button class="primary" id="unlock">Unlock</button>
+        </form>
+        <p id="gateError" role="alert" hidden></p>
+        <button type="button" id="retry" class="quiet" hidden>Try again</button>
+      </div>
+      <p class="gate-foot"><svg class="icon"><use href="#terminal"/></svg> Remote control</p>
+    </section>
+  </main>
+
+  <div id="app" hidden>
+    <header class="top">
+      <div class="identity">
+        <button id="sessionsToggle" class="square" aria-label="Cozy sessions" aria-expanded="false" aria-controls="sessions" title="Cozy sessions"><svg class="icon"><use href="#sessions-icon"/></svg><i hidden></i></button>
+        <span class="brand" role="img" aria-label="Debbie"></span>
+      </div>
+      <span class="separator"></span>
+      <div class="project">
+        <svg class="icon"><use href="#folder"/></svg><b id="project" dir="auto"></b>
+        <span class="path-break" aria-hidden="true">/</span>
+        <button id="sessionDetails" aria-haspopup="dialog" disabled><b id="sessionTitle" dir="auto"></b><svg class="icon"><use href="#angle"/></svg></button>
+      </div>
+      <button class="connection" id="connection" aria-expanded="false" aria-controls="settings" aria-label="Terminal connection">
+        <svg class="icon" aria-hidden="true"><use href="#signal"/></svg><span id="responseTime"></span>
+      </button>
+      <span id="linkStatus" class="sr" role="status"></span>
+      <button id="filesToggle" class="quiet" aria-label="Workspace files" aria-expanded="false" aria-controls="files" title="Workspace files"><svg class="icon"><use href="#files-icon"/></svg><span>Files</span></button>
+      <button class="square" id="settingsToggle" aria-label="Session menu" aria-expanded="false" aria-controls="settings" title="Session menu"><svg class="icon"><use href="#tune"/></svg></button>
+      <section id="settings" class="popup" hidden aria-label="Session menu">
+        <strong id="sessionModel"></strong>
+        <p id="sessionMeta"></p>
+        <button id="tuningMenu" aria-haspopup="dialog"><svg class="icon"><use href="#tune"/></svg>Context &amp; effort<svg class="icon"><use href="#chevron"/></svg></button>
+        <div class="themes" role="group" aria-label="Appearance">
+          <button data-pick="cozy"><i></i>Cozy</button>
+          <button data-pick="dark"><i></i>Dark</button>
+          <button data-pick="plain"><i></i>Plain</button>
+        </div>
+        <div class="transport">
+          <div><svg class="icon"><use href="#console"/></svg><span id="transportMode"></span></div>
+          <small id="transportDetail"></small>
+        </div>
+        <button id="lockNow"><svg class="icon"><use href="#lock"/></svg>Lock now</button>
+        <button id="disconnect"><svg class="icon"><use href="#exit"/></svg>Disconnect</button>
+        <small id="idleInfo">Locks when left idle</small>
+      </section>
+    </header>
+
+    <main class="work">
+      <aside id="sessions" aria-label="Cozy sessions" hidden>
+        <div class="panel-head">
+          <h2>Cozy sessions</h2><span id="sessionCount"></span>
+          <button class="square" id="closeSessions" aria-label="Close sessions"><svg class="icon"><use href="#close"/></svg></button>
+        </div>
+        <button id="newSession" aria-keyshortcuts="Alt+N"><svg class="icon"><use href="#plus"/></svg>New session<kbd aria-hidden="true">Alt</kbd><kbd aria-hidden="true">N</kbd></button>
+        <div id="sessionList"></div>
+      </aside>
+      <section class="chat" aria-label="Conversation">
+        <div class="scroll" id="scroll" tabindex="0">
+          <div class="column">
+            <div id="earlier" hidden>Showing the most recent messages.</div>
+            <div id="transcript" role="log" aria-label="Messages" aria-live="off"></div>
+            <div id="activity" role="status" hidden></div>
+          </div>
+        </div>
+        <div class="dock">
+          <button class="square" id="latest" aria-label="Jump to latest" hidden><svg class="icon"><use href="#down"/></svg></button>
+          <div class="column">
+            <div id="welcome" hidden>
+              <svg class="icon"><use href="#terminal"/></svg>
+              <svg class="night" viewBox="0 0 176 78" aria-hidden="true">
+                <defs>
+                  <radialGradient id="moonlight">
+                    <stop stop-color="#ffe2a4" stop-opacity=".2"/>
+                    <stop offset="1" stop-color="#ffe2a4" stop-opacity="0"/>
+                  </radialGradient>
+                </defs>
+                <circle cx="108" cy="25" r="33" fill="url(#moonlight)"/>
+                <path fill="#ffe7b7" d="M111 13a12 12 0 1 0 9 16 12 12 0 0 1-9-16Z"/>
+                <g fill="#b3ded0">
+                  <circle cx="45" cy="30" r="1.2"/><circle cx="59" cy="14" r=".9"/>
+                  <circle cx="88" cy="21" r="1"/><circle cx="135" cy="26" r="1.1"/>
+                </g>
+                <path fill="#477e75" d="M12 53q12-14 26-6t21 6m51 0q16-5 25-12t30 12Z"/>
+                <path fill="#2c5c59" d="M12 53q13-11 22-4t17 4m74 0q13-1 20-6t20 6Z"/>
+                <path fill="#cae8dc" d="M72 24v25H55q10-9 17-25Z"/>
+                <path fill="#76bcae" d="M75 30v19h13Z"/>
+                <path fill="#9addcb" d="M50 52h42l-7 6H58Z"/>
+                <g fill="none" stroke-linecap="round" stroke-width="1.5">
+                  <path stroke="#7fc0b0" d="M7 53h38m52 0h71"/>
+                  <path stroke="#599e92" d="M21 59h19m-4 5h29m4 0h11m9-4h8m27-1h28m-27 6h12m-77 5h21"/>
+                  <path stroke="#f5d69c" d="M102 57h17m-13 5h9m-12 5h9m-6 5h4"/>
+                </g>
+              </svg>
+              <h1>What are we building?</h1>
+            </div>
+            <section id="pending" hidden aria-live="polite"></section>
+            <form id="composer">
+              <div id="suggestions" role="listbox" aria-label="Slash commands" class="popup" hidden></div>
+              <div id="attachments" hidden></div>
+              <label class="sr" for="prompt">Message Debbie</label>
+              <textarea id="prompt" rows="1" placeholder="Message Debbie…" autocomplete="off" autocapitalize="sentences" aria-controls="suggestions" maxlength="64000"></textarea>
+              <div class="toolbar">
+                <button type="button" id="attach" class="square" aria-label="Attach a workspace file" title="Attach a workspace file"><svg class="icon"><use href="#plus"/></svg></button>
+                <button type="button" id="slashMenu" class="square" aria-label="Slash commands" title="Slash commands"><svg class="icon"><use href="#slash"/></svg></button>
+                <button type="button" id="mode" class="quiet" title="Approval mode"><svg class="icon"><use href="#shield"/></svg><span></span><svg class="icon"><use href="#angle"/></svg></button>
+                <button type="button" id="model" dir="auto" title="Model"></button>
+                <button id="submit" aria-label="Send message" title="Send message" class="square primary"><svg class="icon"><use href="#send"/></svg></button>
+              </div>
+            </form>
+            <div class="foot">
+              <button id="contextToggle" aria-haspopup="dialog" aria-controls="tuning" title="Context &amp; effort"><i aria-hidden="true"></i><span id="usage"></span><svg class="icon"><use href="#angle"/></svg></button>
+              <span id="privacy"><svg class="icon"><use href="#lock"/></svg><span id="idleLabel">Idle lock</span></span>
+            </div>
+          </div>
+        </div>
+      </section>
+      <button id="scrim" aria-label="Close sidebar" tabindex="-1" hidden></button>
+      <aside id="agentPane" aria-label="Subagent details" hidden>
+        <div class="panel-head"><h2>Subagent</h2><button class="square" id="closeAgent" aria-label="Close subagent"><svg class="icon"><use href="#close"/></svg></button></div>
+        <div id="agentInfo"></div>
+        <div id="agentLog" tabindex="0"></div>
+        <form id="agentForm"><input id="agentInput" placeholder="Message subagent…" maxlength="4000" autocomplete="off" aria-label="Message subagent"><button class="square primary" aria-label="Send to subagent"><svg class="icon"><use href="#send"/></svg></button></form>
+      </aside>
+      <aside id="files" aria-label="Workspace files" hidden>
+        <div class="panel-head">
+          <h2>Files</h2>
+          <button class="square" id="reload" aria-label="Refresh files" title="Refresh"><svg class="icon"><use href="#refresh"/></svg></button>
+          <button class="square" id="closeFiles" aria-label="Close files"><svg class="icon"><use href="#close"/></svg></button>
+        </div>
+        <label class="filter"><svg class="icon"><use href="#search"/></svg><input type="search" id="filter" placeholder="Filter this folder" aria-label="Filter this folder" autocomplete="off"></label>
+        <nav id="crumbs" aria-label="Current folder"></nav>
+        <div id="entries"></div>
+        <div class="file-foot">Read-only · Up to 16 MiB per file</div>
+      </aside>
+    </main>
+  </div>
+
+  <dialog id="tuning" class="sheet" aria-labelledby="tuningTitle" aria-describedby="tuningScope">
+    <form id="tuningForm" autocomplete="off">
+      <div class="panel-head">
+        <h2 id="tuningTitle">Context &amp; effort</h2>
+        <button type="button" class="square dismiss" aria-label="Close settings"><svg class="icon"><use href="#close"/></svg></button>
+      </div>
+      <p id="tuningScope"><span id="tuningModel"></span><span id="tuningLocal"></span></p>
+      <div class="tuning-body">
+        <section class="setting">
+          <div class="setting-heading">
+            <label for="windowSlider"><svg class="icon"><use href="#layers"/></svg>Context window</label>
+            <label class="token-field"><input id="windowTokens" inputmode="numeric" maxlength="15" aria-label="Exact context size in tokens" spellcheck="false"><span>tokens</span></label>
+          </div>
+          <div class="rail"><input id="windowSlider" type="range" min="0" step="1" aria-describedby="windowHint"></div>
+          <div class="setting-detail"><span id="windowHint"></span><button type="button" id="windowMax"></button></div>
+        </section>
+        <section class="setting">
+          <div class="setting-heading">
+            <label for="compactSlider"><svg class="icon"><use href="#compress"/></svg>Auto-compact</label>
+            <label class="token-field"><input id="compactTokens" inputmode="numeric" maxlength="15" aria-label="Exact auto-compact threshold in tokens" spellcheck="false"><span>tokens</span></label>
+          </div>
+          <div class="rail"><input id="compactSlider" type="range" min="0" step="1" aria-describedby="compactHint"></div>
+          <div class="setting-detail"><span id="compactHint"></span><button type="button" id="compactToggle"></button></div>
+        </section>
+        <section class="setting">
+          <div class="setting-heading">
+            <label for="effortSlider"><svg class="icon"><use href="#glint"/></svg>Reasoning effort</label>
+            <output id="effortValue" for="effortSlider"></output>
+          </div>
+          <div class="rail"><input id="effortSlider" type="range" min="0" step="1" aria-describedby="effortHint"></div>
+          <div class="setting-detail"><span id="effortHint"></span></div>
+        </section>
+      </div>
+      <p id="tuningNotice" role="status" hidden></p>
+      <div class="actions">
+        <button type="button" class="quiet" id="recommend" title="Use the reported window, recommended compaction and model default effort"><svg class="icon"><use href="#refresh"/></svg>Recommended</button>
+        <button type="button" class="quiet dismiss">Cancel</button>
+        <button class="primary" id="applyTuning">Apply</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="create" class="sheet" aria-labelledby="createTitle">
+    <form id="createForm">
+      <div class="panel-head">
+        <h2 id="createTitle">New Cozy session</h2>
+        <button type="button" class="square dismiss" aria-label="Cancel"><svg class="icon"><use href="#close"/></svg></button>
+      </div>
+      <p class="intro">Start a separate conversation with its own context and approvals.</p>
+      <div class="field-head">
+        <b>Project folder</b>
+        <button type="button" id="findFolder" class="quiet" aria-label="Search this folder"><svg class="icon"><use href="#search"/></svg>Find</button>
+      </div>
+      <div class="picker">
+        <nav id="folderTrail" aria-label="Project folders"></nav>
+        <input type="search" class="line-input" id="folderFilter" autocomplete="off" placeholder="Filter folders…" aria-label="Filter folders" hidden>
+        <div id="folders"></div>
+      </div>
+      <label for="sessionName" class="field-head"><b>Session name</b><span>Optional</span></label>
+      <input class="line-input" id="sessionName" maxlength="70" placeholder="Use folder name" autocomplete="off">
+      <div class="field-head"><b>Model</b></div>
+      <button type="button" id="newModel" class="line-input" aria-label="Choose model"><svg class="icon"><use href="#spark"/></svg><span></span><svg class="icon caret"><use href="#chevron"/></svg></button>
+      <p class="hint" id="scope"></p>
+      <div class="actions">
+        <button type="button" class="quiet dismiss">Cancel</button>
+        <button class="primary" id="createNow">Start session<svg class="icon"><use href="#chevron"/></svg></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="chooseModel" class="sheet" aria-labelledby="modelsTitle">
+    <div class="panel-head">
+      <h2 id="modelsTitle">Choose a model</h2>
+      <button type="button" class="square dismiss" aria-label="Close"><svg class="icon"><use href="#close"/></svg></button>
+    </div>
+    <p class="intro" id="modelsText"></p>
+    <label class="filter"><svg class="icon"><use href="#search"/></svg><input type="search" id="modelFilter" placeholder="Find a model" aria-label="Find a model" autocomplete="off"></label>
+    <div id="modelOptions"></div>
+  </dialog>
+  <dialog id="manage" class="sheet" aria-labelledby="manageTitle">
+    <form id="manageForm">
+      <div class="panel-head"><h2 id="manageTitle">Session details</h2>
+        <button type="button" class="square dismiss" aria-label="Close"><svg class="icon"><use href="#close"/></svg></button>
+      </div>
+      <p class="intro" id="manageText"></p>
+      <label for="nameEdit" class="field-head"><b>Session name</b></label>
+      <input id="nameEdit" class="line-input" maxlength="70" autocomplete="off" required>
+      <div class="actions">
+        <button type="button" id="endSession" class="quiet danger">Close session</button>
+        <button type="button" class="quiet dismiss">Cancel</button>
+        <button class="primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="confirm" class="sheet" aria-labelledby="confirmTitle">
+    <div class="panel-head"><h2 id="confirmTitle"></h2></div>
+    <p id="confirmText" class="hint"></p>
+    <div class="actions"><button class="quiet dismiss" autofocus>Cancel</button><button class="primary" id="confirmNow"></button></div>
+  </dialog>
+  <dialog id="preview" aria-labelledby="fileName">
+    <div class="panel-head">
+      <h2 id="fileName"></h2>
+      <button class="square" id="closePreview" aria-label="Close preview"><svg class="icon"><use href="#close"/></svg></button>
+    </div>
+    <div id="fileContent"></div>
+    <div class="preview-foot">
+      <span id="fileInfo"></span>
+      <button id="downloadFile" class="quiet"><svg class="icon"><use href="#download"/></svg>Download</button>
+      <button id="addFile" class="primary"><svg class="icon"><use href="#plus"/></svg>Attach</button>
+    </div>
+  </dialog>
+  <div id="toast" role="status" hidden></div>
+</body>
+</html>

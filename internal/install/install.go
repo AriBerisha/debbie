@@ -7,6 +7,7 @@ package install
 import (
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -102,7 +103,7 @@ func (in *Installer) Install(addPath bool) (Done, error) {
 	if same(in.Exe, dst) {
 		done.add("%s is installed in %s already.", app.Name, in.Dir)
 	} else {
-		if err := in.place(dst); err != nil {
+		if err := Place(in.Exe, dst); err != nil {
 			return done, fmt.Errorf("installing %s: %w", dst, err)
 		}
 		done.add("Installed %s", dst)
@@ -113,28 +114,52 @@ func (in *Installer) Install(addPath bool) (Done, error) {
 	return done, in.addToPath(&done)
 }
 
-// place copies the binary to dst through a new file renamed over it. A
-// copy that is running can't be replaced on Windows, but it can be
-// renamed: it moves aside, and goes at the next install, once nothing
-// runs it.
-func (in *Installer) place(dst string) error {
-	data, err := os.ReadFile(in.Exe)
+// rename is os.Rename, which a test has fail.
+var rename = os.Rename
+
+// Place puts a copy of the program exe at dst, through a new file renamed
+// over what is there. A program that is running can't be replaced on
+// Windows, but it can be renamed: the old copy moves aside, and goes at
+// the next Place, once nothing runs it. If the new one can't take its
+// place, the old one comes back.
+func Place(exe, dst string) error {
+	clearAside(dst)
+	src, err := os.Open(exe)
 	if err != nil {
 		return err
 	}
-	in.clearAside(dst)
-	tmp := dst + ".new"
-	if err := os.WriteFile(tmp, data, 0o755); err != nil {
+	defer src.Close()
+	tmp, err := os.CreateTemp(filepath.Dir(dst), ".new-*")
+	if err != nil {
 		return err
 	}
-	err = os.Rename(tmp, dst)
-	if err != nil && in.GOOS == "windows" {
-		if os.Rename(dst, aside(dst)) == nil {
-			err = os.Rename(tmp, dst)
+	defer os.Remove(tmp.Name()) // nothing is there once it has moved
+	_, err = io.Copy(tmp, src)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err == nil {
+		err = os.Chmod(tmp.Name(), 0o755)
+	}
+	if err != nil {
+		return err
+	}
+	if rename(tmp.Name(), dst) == nil {
+		return nil
+	}
+	old, moved := aside(dst), false
+	if fi, err := os.Lstat(dst); err == nil && fi.Mode().IsRegular() {
+		moved = rename(dst, old) == nil
+	}
+	for range 20 { // a virus scanner may have the new file open for a moment
+		if err = rename(tmp.Name(), dst); err == nil {
+			os.Remove(old) // fails while it runs
+			return nil
 		}
+		time.Sleep(50 * time.Millisecond)
 	}
-	if err != nil {
-		os.Remove(tmp)
+	if moved {
+		err = errors.Join(err, rename(old, dst))
 	}
 	return err
 }
@@ -144,7 +169,7 @@ func aside(p string) string { return fmt.Sprintf("%s.old-%d", p, time.Now().Unix
 
 // clearAside removes the copies of p moved aside before; those still
 // running stay.
-func (in *Installer) clearAside(p string) {
+func clearAside(p string) {
 	entries, _ := os.ReadDir(filepath.Dir(p))
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), filepath.Base(p)+".old-") {
@@ -325,7 +350,7 @@ func (in *Installer) Uninstall() (Done, error) {
 	default:
 		return done, err
 	}
-	in.clearAside(cmd)
+	clearAside(cmd)
 	if in.GOOS == "windows" {
 		os.Remove(in.Dir) // when nothing is left in it
 		cur, err := in.UserPath()

@@ -73,7 +73,7 @@ var errNoMatch = errors.New("no match")
 func matchEdit(text, old, repl string, replaceAll bool) ([]editMatch, error) {
 	spans := lineSpans(text)
 	strategies := []func() []editMatch{
-		func() []editMatch { return exactMatches(text, old, repl, spans) },
+		func() []editMatch { return textMatches(text, old, repl, spans, func(i int) int { return i }) },
 		func() []editMatch { return plainMatches(text, old, repl, spans) },
 	}
 	for _, pass := range linePasses {
@@ -106,8 +106,8 @@ func matchEdit(text, old, repl string, replaceAll bool) ([]editMatch, error) {
 var lineNumberRE = regexp.MustCompile(`^ *\d+\t`)
 
 // stripLineNumbers removes line numbers copied from read_file's output
-// along with the text: from old only when every line of it has one, and
-// then from the lines of repl that have one.
+// along with the text: from old only when every line of it has one and
+// text is left, and then from the lines of repl that have one.
 func stripLineNumbers(old, repl string) (string, string, bool) {
 	for _, l := range strings.Split(strings.TrimSuffix(old, "\n"), "\n") {
 		if !lineNumberRE.MatchString(l) {
@@ -121,7 +121,8 @@ func stripLineNumbers(old, repl string) (string, string, bool) {
 		}
 		return strings.Join(lines, "\n")
 	}
-	return strip(old), strip(repl), true
+	bare := strip(old)
+	return bare, strip(repl), strings.TrimSpace(bare) != ""
 }
 
 func ambiguous(m []editMatch) error {
@@ -136,17 +137,20 @@ func ambiguous(m []editMatch) error {
 	return &editError{fmt.Sprintf("old_string matches %d places (lines %s); include more of the surrounding lines so it matches one, or set replace_all to true", len(m), strings.Join(lines, ", "))}
 }
 
-func exactMatches(text, old, repl string, spans []span) []editMatch {
+// textMatches finds the places where old stands in text; at turns an offset
+// in text into one in the file.
+func textMatches(text, old, repl string, spans []span, at func(int) int) []editMatch {
 	var m []editMatch
-	for i := 0; ; {
+	for i := 0; old != ""; {
 		j := strings.Index(text[i:], old)
 		if j < 0 {
-			return m
+			break
 		}
-		start := i + j
-		m = append(m, editMatch{start: start, end: start + len(old), line: lineAt(spans, start), repl: repl})
-		i = start + len(old)
+		start, end := i+j, i+j+len(old)
+		m = append(m, editMatch{start: at(start), end: at(end), line: lineAt(spans, at(start)), repl: repl})
+		i = end
 	}
+	return m
 }
 
 func plainMatches(text, old, repl string, spans []span) []editMatch {
@@ -155,16 +159,7 @@ func plainMatches(text, old, repl string, spans []span) []editMatch {
 	if ptext == text && pold == old {
 		return nil // nothing to normalize: the exact search already failed
 	}
-	var m []editMatch
-	for i := 0; ; {
-		j := strings.Index(ptext[i:], pold)
-		if j < 0 {
-			return m
-		}
-		start := i + j
-		m = append(m, editMatch{start: pos[start], end: pos[start+len(pold)], line: lineAt(spans, pos[start]), repl: repl})
-		i = start + len(pold)
-	}
+	return textMatches(ptext, pold, repl, spans, func(i int) int { return pos[i] })
 }
 
 // span is a line of the text, without its newline.

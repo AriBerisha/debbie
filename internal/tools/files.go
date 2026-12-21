@@ -11,7 +11,6 @@ import (
 	"runtime"
 	"strings"
 	"sync"
-	"time"
 )
 
 // maxFileSize bounds the files that file tools read whole.
@@ -21,16 +20,10 @@ const maxFileSize = 20 << 20
 // or wrote it, so an edit can refuse to work from a stale view (SPEC §8.2).
 type FileTracker struct {
 	mu   sync.Mutex
-	seen map[string]fileState
+	seen map[string][sha256.Size]byte
 }
 
-type fileState struct {
-	size int64
-	mod  time.Time
-	sum  [sha256.Size]byte
-}
-
-func NewFileTracker() *FileTracker { return &FileTracker{seen: map[string]fileState{}} }
+func NewFileTracker() *FileTracker { return &FileTracker{seen: map[string][sha256.Size]byte{}} }
 
 func trackKey(path string) string {
 	if runtime.GOOS == "windows" {
@@ -41,51 +34,37 @@ func trackKey(path string) string {
 
 // Record notes that the model has seen data as the content of path.
 func (t *FileTracker) Record(path string, data []byte) {
-	fi, err := os.Stat(path)
-	if err != nil {
-		return
-	}
+	sum := sha256.Sum256(data)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.seen[trackKey(path)] = fileState{size: fi.Size(), mod: fi.ModTime(), sum: sha256.Sum256(data)}
+	t.seen[trackKey(path)] = sum
 }
 
-// CheckUnchanged returns an error when path has changed since the model
-// last read or wrote it. A file it has never seen passes.
-func (t *FileTracker) CheckUnchanged(path, shown string) error {
+// checkContent returns an error when data, the bytes the preview was built
+// from, isn't what the model last saw as the content of path: concurrent
+// changes can keep both the size and the modification time. A file the
+// model has never seen passes. So does nil, a file that isn't there: one
+// that was deleted or moved since is free to be created again.
+func (t *FileTracker) checkContent(path, shown string, data []byte) error {
+	if data == nil {
+		return nil
+	}
 	t.mu.Lock()
-	st, ok := t.seen[trackKey(path)]
+	sum, ok := t.seen[trackKey(path)]
 	t.mu.Unlock()
-	if !ok {
-		return nil
-	}
-	fi, err := os.Stat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%s was deleted or moved since you last read it; check the path and read it again", shown)
-	}
-	if err != nil {
-		return err
-	}
-	if fi.Size() == st.size && fi.ModTime().Equal(st.mod) {
-		return nil
-	}
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return err
-	}
-	if sha256.Sum256(data) != st.sum {
+	if ok && sha256.Sum256(data) != sum {
 		return fmt.Errorf("%s has changed since you last read it; read it again before changing it", shown)
 	}
-	t.Record(path, data) // touched, not changed
 	return nil
 }
 
 // textFile is a file's text with its encoding details set apart, so it can
 // be written back the way it was.
 type textFile struct {
-	text string // without a byte order mark, with LF line endings
-	bom  bool
-	crlf bool
+	text  string // without a byte order mark, with LF line endings
+	bom   bool
+	crlf  bool   // every line ends in CRLF
+	mixed []bool // in a file with both kinds: whether each line ends in CRLF
 }
 
 var utf8BOM = []byte("\xef\xbb\xbf")
@@ -95,22 +74,75 @@ func decodeText(data []byte) textFile {
 	if bytes.HasPrefix(data, utf8BOM) {
 		f.bom, data = true, data[len(utf8BOM):]
 	}
-	f.crlf = bytes.Contains(data, []byte("\r\n"))
 	f.text = strings.ReplaceAll(string(data), "\r\n", "\n")
+	switch crlf := bytes.Count(data, []byte("\r\n")); crlf {
+	case 0:
+	case bytes.Count(data, []byte("\n")):
+		f.crlf = true
+	default:
+		for _, line := range bytes.SplitAfter(data, []byte("\n")) {
+			f.mixed = append(f.mixed, bytes.HasSuffix(line, []byte("\r\n")))
+		}
+		// What follows the last newline has no ending yet: one it gets later
+		// is as the line's before it.
+		f.mixed[len(f.mixed)-1] = f.mixed[len(f.mixed)-2]
+	}
 	return f
 }
 
 // encode turns text, with LF line endings, into file content with the
 // file's line endings and byte order mark.
 func (f textFile) encode(text string) []byte {
-	if f.crlf {
+	switch {
+	case f.crlf:
 		text = strings.ReplaceAll(text, "\n", "\r\n")
+	case f.mixed != nil:
+		text = f.mixedEndings(text)
 	}
 	if f.bom {
 		return append(append([]byte(nil), utf8BOM...), text...)
 	}
 	return []byte(text)
 }
+
+// mixedEndings gives text the line endings of a file that has both kinds: a
+// line that was there keeps its own, and a new one takes that of the line it
+// replaces, or of the one before it. So a change touches no other line.
+func (f textFile) mixedEndings(text string) string {
+	was, _ := splitLines(f.text)
+	now, open := splitLines(text)
+	var b strings.Builder
+	var gone []bool // the endings of the lines a change took away, for those it puts there
+	line, written, crlf := 0, 0, f.mixed[0]
+	for _, op := range diffLines(was, now) {
+		switch op.kind {
+		case '-':
+			gone = append(gone, f.mixed[line])
+			line++
+			continue
+		case '+':
+			if len(gone) > 0 {
+				crlf, gone = gone[0], gone[1:]
+			}
+		default:
+			crlf, gone = f.mixed[line], nil
+			line++
+		}
+		b.WriteString(op.text)
+		if written++; written == len(now) && open {
+			break // the last line has no newline
+		}
+		if crlf {
+			b.WriteByte('\r')
+		}
+		b.WriteByte('\n')
+	}
+	return b.String()
+}
+
+// specialFile is what a path may be besides a file, a folder or a link: a
+// pipe, a socket or a device, which reading may wait on forever.
+const specialFile = fs.ModeNamedPipe | fs.ModeSocket | fs.ModeDevice | fs.ModeCharDevice
 
 // isBinary reports whether data looks binary: a NUL byte in its first 8 KB.
 func isBinary(data []byte) bool {
@@ -127,6 +159,8 @@ func readText(path, shown string) (textFile, []byte, error) {
 		return textFile{}, nil, err
 	case fi.IsDir():
 		return textFile{}, nil, fmt.Errorf("%s is a directory; use list_directory", shown)
+	case fi.Mode()&specialFile != 0:
+		return textFile{}, nil, fmt.Errorf("%s is not a file but a pipe, a socket or a device", shown)
 	case fi.Size() > maxFileSize:
 		return textFile{}, nil, fmt.Errorf("%s is too large (%s); search it with grep instead", shown, sizeText(fi.Size()))
 	}

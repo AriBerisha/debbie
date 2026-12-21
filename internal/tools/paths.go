@@ -8,13 +8,16 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 )
 
 // Workspace resolves the paths that tools receive against the directory the
 // agent works in, its root (SPEC §3.5).
 type Workspace struct {
-	root string // absolute, with symbolic links and junctions resolved
-	fold bool   // the file system ignores letter case
+	root     string      // absolute, with symbolic links and junctions resolved
+	fold     bool        // the file system ignores letter case
+	writeMu  *sync.Mutex // shared by workspaces rooted in this project
+	confined bool        // Cozy sessions cannot request paths outside their assigned folder
 }
 
 // NewWorkspace returns a workspace rooted at dir.
@@ -27,7 +30,7 @@ func NewWorkspace(dir string) (*Workspace, error) {
 	if err != nil {
 		return nil, fmt.Errorf("workspace %s: %w", abs, err)
 	}
-	return &Workspace{root: root, fold: runtime.GOOS == "windows" || runtime.GOOS == "darwin"}, nil
+	return &Workspace{root: root, fold: runtime.GOOS == "windows" || runtime.GOOS == "darwin", writeMu: new(sync.Mutex)}, nil
 }
 
 // Root returns the workspace directory.
@@ -52,7 +55,11 @@ func (w *Workspace) Resolve(p string) (abs string, inside bool, err error) {
 	if err != nil {
 		return "", false, err
 	}
-	return abs, w.contains(abs), nil
+	inside = w.contains(abs)
+	if w.confined && !inside {
+		return "", false, errors.New("the path is outside this Cozy session's folder")
+	}
+	return abs, inside, nil
 }
 
 // ResolveForWrite is Resolve for tools that write. Writes never follow a

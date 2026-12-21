@@ -95,6 +95,17 @@ func (r *Redactor) String(s string) string {
 	return string(out)
 }
 
+// Contains reports whether any known secret occurs in a blob. A download
+// containing a secret must be refused rather than rewritten as text.
+func (r *Redactor) Contains(data []byte) bool {
+	for _, secret := range r.current() {
+		if bytes.Contains(data, secret) {
+			return true
+		}
+	}
+	return false
+}
+
 // Error returns err with its message redacted. errors.Is and errors.As still
 // see the original error chain.
 func (r *Redactor) Error(err error) error {

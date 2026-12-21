@@ -155,14 +155,18 @@ func (c *chat) useProvider(ctx context.Context, name string, out *recorder) erro
 	for _, w := range conn.Warnings {
 		out.tell("warning: "+w, inkYellow)
 	}
-	c.opts.Status.Provider = conn.Name
-	c.opts.Status.Model = conn.Provider.Model
-	c.opts.Status.ContextWindow = conn.ContextWindow
-	c.opts.EffortLevels = conn.EffortLevels
-	c.opts.AutoCompact = conn.AutoCompact
-	c.lastUsage = nil
+	c.connected(conn)
 	out.tell("Now using "+conn.Name+" · "+conn.Provider.Model+".", ink{})
 	return nil
+}
+
+// connected takes over what is known of a new connection. The last turn's
+// figures, of the model before, are forgotten.
+func (c *chat) connected(conn *setup.Conn) {
+	s := &c.opts.Status
+	s.Provider, s.Model, s.ContextWindow, s.Reported = conn.Name, conn.Provider.Model, conn.ContextWindow, conn.Reported
+	c.opts.EffortLevels, c.opts.AutoCompact = conn.EffortLevels, conn.AutoCompact
+	c.lastContext, c.lastUsage = 0, nil
 }
 
 // providerPicker asks which provider to switch to, or to add one.

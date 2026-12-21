@@ -17,11 +17,7 @@ import (
 // the one chosen in the input box to edit or send, and Esc leaves the box
 // as it was.
 type historyPanel struct {
-	filter  []rune
-	sel     int   // the chosen one, among the matches
-	top     int   // the first match shown
-	owners  []int // the match each row drawn shows, or -1
-	visible int
+	finder
 }
 
 // matches lists the history's entries that hold the filter, newest first,
@@ -51,63 +47,44 @@ func (f *fullscreen) openHistory() {
 	f.openPanel(&historyPanel{})
 }
 
-func (p *historyPanel) rows(f *fullscreen, width int) (rows [][]span) {
-	defer func() {
-		for i := range rows {
-			rows[i] = cut(rows[i], width)
-		}
-	}()
-	p.owners = p.owners[:0]
-	add := func(owner int, r []span) {
-		rows = append(rows, r)
-		p.owners = append(p.owners, owner)
-	}
-	add(-1, rule(width))
+func (p *historyPanel) rows(f *fullscreen, width int) [][]span {
+	p.begin(width)
 	title := []span{plain(" "), styled("History", look{bold: true}), grayed(" · search: ")}
 	if len(p.filter) == 0 {
 		title = append(title, grayed("type to narrow"))
 	} else {
 		title = append(title, styled(string(p.filter), look{bold: true}))
 	}
-	add(-1, title)
+	p.add(-1, title)
 	matched := p.matches(f)
 	if len(matched) == 0 {
-		add(-1, []span{plain(" "), inked(fmt.Sprintf("No message sent holds %q.", string(p.filter)), inkYellow)})
+		p.add(-1, []span{plain(" "), inked(fmt.Sprintf("No message sent holds %q.", string(p.filter)), inkYellow)})
 	}
-	p.visible = max(1, min(8, f.panelLimit-4))
-	p.sel = max(0, min(p.sel, len(matched)-1))
-	p.top = max(0, min(p.top, p.sel))
-	if p.sel >= p.top+p.visible {
-		p.top = p.sel - p.visible + 1
-	}
-	pointer := f.term.sym().pointer
-	for i := p.top; i < min(len(matched), p.top+p.visible); i++ {
+	from, to := p.window(len(matched), min(8, f.panelLimit-4))
+	for i := from; i < to; i++ {
 		text := f.ed.display(f.ed.history[matched[i]])
 		first, _, _ := strings.Cut(text, "\n")
 		more := ""
 		if n := strings.Count(text, "\n"); n > 0 {
 			more = fmt.Sprintf(" +%d lines", n)
 		}
-		line := clip(first, max(10, width-6-textWidth(more)))
-		if i == p.sel {
-			add(i, []span{styled(" "+pointer+" "+line, look{fg: inkCyan, bold: true}), grayed(more)})
-		} else {
-			add(i, []span{plain("   " + line), grayed(more)})
-		}
+		mark, l := f.marker(i == p.sel)
+		p.add(i, []span{styled(mark+clip(first, max(10, width-6-textWidth(more))), l), grayed(more)})
 	}
-	add(-1, []span{grayed("   " + fitHint(width-4, "↑ ctrl+r older · ↓ newer · Enter puts it in the box · Esc closes",
+	p.add(-1, []span{grayed("   " + fitHint(width-4, "↑ ctrl+r older · ↓ newer · Enter puts it in the box · Esc closes",
 		"↑↓ choose · Enter takes it · Esc closes", "↑↓ · Enter · Esc closes"))})
-	return rows
+	return p.drawn
 }
 
 func (p *historyPanel) key(f *fullscreen, k keyPress) bool {
-	n := len(p.matches(f))
+	matched := p.matches(f)
 	switch {
 	case k.k == keyEsc:
 		return true
 	case k.k == keyEnter:
-		if matched := p.matches(f); len(matched) > 0 {
-			p.take(f, matched[max(0, min(p.sel, len(matched)-1))])
+		if len(matched) > 0 {
+			p.within(len(matched))
+			p.take(f, matched[p.sel])
 		}
 		return true
 	case k.k == keyUp, k.ctrl('r'), k.ctrl('p'):
@@ -118,18 +95,10 @@ func (p *historyPanel) key(f *fullscreen, k keyPress) bool {
 		p.sel += p.visible
 	case k.k == keyPgDn:
 		p.sel -= p.visible
-	case k.k == keyBackspace:
-		if len(p.filter) > 0 {
-			p.filter = p.filter[:len(p.filter)-1]
-			p.sel = 0
-		}
-	case k.ctrl('u'):
-		p.filter, p.sel = nil, 0
-	case k.k == keyRune && k.mod&(modCtrl|modAlt) == 0 && unicode.IsPrint(k.r):
-		p.filter = append(p.filter, k.r)
-		p.sel = 0
+	default:
+		p.edit(k, unicode.IsPrint(k.r))
 	}
-	p.sel = max(0, min(p.sel, n-1))
+	p.within(len(matched))
 	return false
 }
 
@@ -143,31 +112,13 @@ func (p *historyPanel) take(f *fullscreen, i int) {
 	f.completion = -1
 }
 
-func (p *historyPanel) paste(f *fullscreen, text string) {
-	p.filter = append(p.filter, []rune(strings.Join(strings.Fields(text), " "))...)
-	p.sel = 0
-}
+func (p *historyPanel) paste(_ *fullscreen, text string) { p.pasted(text, " ") }
 
 func (p *historyPanel) click(f *fullscreen, row int) bool {
-	if row < 0 || row >= len(p.owners) || p.owners[row] < 0 {
-		return false
-	}
-	matched := p.matches(f)
-	if i := p.owners[row]; i < len(matched) {
-		p.take(f, matched[i])
-		return true
-	}
-	return false
+	return p.clicked(row) && p.key(f, keyPress{k: keyEnter})
 }
 
-func (p *historyPanel) wheel(f *fullscreen, up bool) {
-	if up {
-		p.sel++
-	} else {
-		p.sel--
-	}
-	p.sel = max(0, min(p.sel, len(p.matches(f))-1))
-}
+func (p *historyPanel) wheel(f *fullscreen, up bool) { p.turn(!up, len(p.matches(f))) }
 
 // Finding text in the conversation.
 

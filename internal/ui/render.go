@@ -363,6 +363,7 @@ type StatusInfo struct {
 	Model         string
 	Mode          string
 	ContextWindow int    // 0 when unknown
+	Reported      int    // per-request limit reported by the provider, if known
 	Effort        string // the reasoning effort sent; empty for the server's default
 }
 

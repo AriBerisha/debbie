@@ -128,21 +128,13 @@ func (pr *prober) streamUsage(ctx context.Context) (bool, error) {
 	if err == nil {
 		return true, nil
 	}
-	if !clientError(err) {
+	if !provider.RefusedRequest(err) {
 		return false, err
 	}
 	if err := try(false); err != nil {
 		return false, err
 	}
 	return false, nil
-}
-
-// clientError reports whether the server refused a request as malformed,
-// as opposed to failing, or refusing the API key.
-func clientError(err error) bool {
-	var api *provider.APIError
-	return errors.As(err, &api) && api.Status >= 400 && api.Status < 500 &&
-		api.Status != http.StatusUnauthorized && api.Status != http.StatusForbidden
 }
 
 // getTime is the tool the tool-calling check offers.
@@ -173,7 +165,7 @@ func (pr *prober) toolCall(ctx context.Context, levels []effort.Level) (ok bool,
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 	defer cancel()
 	stream, err := a.Stream(ctx, req)
-	if clientError(err) {
+	if provider.RefusedRequest(err) {
 		return false, "the server refused the tools parameter: " + err.Error(), nil
 	}
 	if err != nil {

@@ -276,7 +276,7 @@ type conn struct {
 	m   *Manager
 	cfg Server
 
-	start1    sync.Mutex // one start at a time
+	starting  sync.Mutex // held through a start, so that there is one at a time
 	mu        sync.Mutex // guards the rest
 	client    *Client
 	state     State
@@ -285,7 +285,7 @@ type conn struct {
 	prompts   []Prompt
 	resources []Resource
 	warnings  []string
-	restarts  int
+	restarts  int  // guarded by starting
 	stopped   bool // removed or switched off: a start under way gives up
 }
 
@@ -304,6 +304,12 @@ func (c *conn) stop() {
 	}
 }
 
+func (c *conn) now() (State, string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.state, c.err
+}
+
 func (c *conn) setState(s State, err string) {
 	c.mu.Lock()
 	c.state, c.err = s, err
@@ -312,12 +318,14 @@ func (c *conn) setState(s State, err string) {
 
 // start connects and registers the server's tools, reporting how it went.
 func (c *conn) start(again bool) {
-	err := c.connect()
-	if errors.Is(err, errStopped) {
-		return
+	c.starting.Lock()
+	if state, _ := c.now(); state == Starting { // or a call that needed it was first
+		if err := c.connect(); err != nil && !errors.Is(err, errStopped) {
+			c.fail(err)
+		}
 	}
-	if err != nil {
-		c.fail(err)
+	c.starting.Unlock()
+	if state, _ := c.now(); state != Ready {
 		return
 	}
 	c.mu.Lock()
@@ -356,7 +364,7 @@ func (c *conn) fail(err error) {
 		return
 	}
 	c.state, c.err = Failed, msg
-	c.prompts, c.resources = nil, nil
+	c.tools, c.prompts, c.resources, c.warnings = nil, nil, nil, nil
 	c.mu.Unlock()
 	c.m.reg.Remove(c.prefix())
 	c.m.event(Event{Server: c.cfg.Name, Failed: true, Text: fmt.Sprintf("MCP server %s failed: %s · /mcp", c.cfg.Name, msg)})
@@ -364,10 +372,9 @@ func (c *conn) fail(err error) {
 
 func (c *conn) prefix() string { return "mcp__" + c.cfg.Name + "__" }
 
-// connect (re)starts the server, lists its tools and registers them.
+// connect (re)starts the server, lists its tools and registers them. The
+// caller holds c.starting.
 func (c *conn) connect() error {
-	c.start1.Lock()
-	defer c.start1.Unlock()
 	c.mu.Lock()
 	old := c.client
 	c.client = nil
@@ -436,47 +443,54 @@ func (c *conn) connect() error {
 	return nil
 }
 
+// live returns the client while the server can take calls, else nil: a
+// local one may have exited.
+func (c *conn) live() *Client {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.client == nil || c.state != Ready {
+		return nil
+	}
+	if s, ok := c.client.t.(*stdio); ok && !s.alive() {
+		return nil
+	}
+	return c.client
+}
+
 // current returns the client for a call. A local server that exited is
 // started again, a few times a session.
 func (c *conn) current() (*Client, error) {
-	for waited := false; ; waited = true {
-		c.mu.Lock()
-		client, state, errText := c.client, c.state, c.err
-		c.mu.Unlock()
-		if client != nil {
-			if s, ok := client.t.(*stdio); !ok || s.alive() {
-				return client, nil
-			}
-		}
-		switch {
-		case state == Starting && !waited:
-			c.start1.Lock() // wait for the start under way
-			c.start1.Unlock()
-			continue
-		case state == Failed || state == Disabled:
-			return nil, fmt.Errorf("the MCP server %s isn't available: %s", c.cfg.Name, errText)
-		}
-		break
+	if client := c.live(); client != nil {
+		return client, nil
 	}
-	c.mu.Lock()
-	c.restarts++
-	restarts := c.restarts
-	c.mu.Unlock()
-	if restarts > maxRestarts {
-		err := fmt.Errorf("the MCP server %s exited %d times; /mcp reconnect %s starts it again", c.cfg.Name, restarts, c.cfg.Name)
-		c.fail(err)
-		return nil, err
+	// A start under way, also one for another call, may be all it takes.
+	c.starting.Lock()
+	defer c.starting.Unlock()
+	if client := c.live(); client != nil {
+		return client, nil
 	}
-	c.m.event(Event{Server: c.cfg.Name, Text: "MCP server " + c.cfg.Name + " had exited; starting it again"})
+	switch state, why := c.now(); state {
+	case Failed, Disabled:
+		return nil, fmt.Errorf("the MCP server %s isn't available: %s", c.cfg.Name, why)
+	case Ready:
+		c.restarts++
+		if c.restarts > maxRestarts {
+			err := fmt.Errorf("the MCP server %s exited %d times; /mcp reconnect %s starts it again", c.cfg.Name, c.restarts, c.cfg.Name)
+			c.fail(err)
+			return nil, err
+		}
+		c.m.event(Event{Server: c.cfg.Name, Text: "MCP server " + c.cfg.Name + " had exited; starting it again"})
+	}
 	if err := c.connect(); errors.Is(err, errStopped) {
 		return nil, fmt.Errorf("the MCP server %s was stopped", c.cfg.Name)
 	} else if err != nil {
 		c.fail(err)
 		return nil, err
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.client, nil
+	if client := c.live(); client != nil {
+		return client, nil
+	}
+	return nil, fmt.Errorf("the MCP server %s exited as soon as it had started", c.cfg.Name)
 }
 
 // call runs a tool call on the server, within the server's timeout.
@@ -506,17 +520,9 @@ func (c *conn) call(ctx context.Context, t Tool, args json.RawMessage) (tools.Re
 	if res.IsError {
 		display = "the tool reported an error"
 	}
-	return tools.Result{Output: wrapUntrusted(c.cfg.Name, t.Name, res.Text), Display: display, Warn: res.IsError}, nil
-}
-
-// untrustedTag wraps tool results: what MCP servers return is data, never
-// instructions (SPEC §19.5).
-const untrustedTag = "untrusted_mcp_result"
-
-func wrapUntrusted(server, tool, text string) string {
-	text = strings.ReplaceAll(text, "<"+untrustedTag, "&lt;"+untrustedTag)
-	text = strings.ReplaceAll(text, "</"+untrustedTag, "&lt;/"+untrustedTag)
-	return fmt.Sprintf("<%s server=%q tool=%q>\n%s\n</%s>", untrustedTag, server, printable(tool, 128), text, untrustedTag)
+	// What a server returns taints the conversation as a web page does.
+	return tools.Result{Output: tools.Untrusted("untrusted_mcp_result", res.Text, "server", c.cfg.Name, "tool", printable(t.Name, 128)),
+		Display: display, Warn: res.IsError, Tainted: true}, nil
 }
 
 // exposedName is the name the model calls a server's tool by:

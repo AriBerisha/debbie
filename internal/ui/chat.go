@@ -31,6 +31,11 @@ const (
 // ChatOptions configures Chat.
 type ChatOptions struct {
 	Session *agent.Session
+	// NewCozy creates an independent conversation for a paired browser.
+	// Its background work ends when the provided context is cancelled.
+	NewCozy func(context.Context, *tools.Workspace) (ChatOptions, error)
+	// Capture the provider before starting a background list request.
+	CozyModels func() func(context.Context) ([]provider.ModelInfo, error)
 	// Console is the terminal to use. Without one, Chat makes its own from
 	// Terminal, In, Out and Redactor.
 	Console  *Console
@@ -78,6 +83,9 @@ type ChatOptions struct {
 	// AutoCompact is the context size, in tokens, at which the conversation
 	// is compacted after a turn; 0 never.
 	AutoCompact int
+	// RememberContext keeps browser edits across model switches in a Cozy
+	// session's private connection. The terminal has no such callback.
+	RememberContext func(window, auto int)
 	// MCP runs the configured MCP servers, if there are any.
 	MCP *mcp.Manager
 	// Files is the workspace, for @path completion and attachments.
@@ -216,7 +224,14 @@ func Chat(opts ChatOptions) int {
 				}
 				continue
 			}
-			text = c.attachMentions(text)
+			text, notes := c.mentions()(context.Background(), text, text)
+			for _, n := range notes {
+				paint := c.st.yellow
+				if n.ok {
+					paint = c.st.gray
+				}
+				c.r.println(paint("  " + c.term.sym().elbow + " " + n.text))
+			}
 			if c.goal != nil {
 				c.goal.paused, c.goal.quiet = false, 0
 				if c.runGoal(text) {
@@ -231,32 +246,34 @@ func Chat(opts ChatOptions) int {
 	}
 }
 
-// attachMentions attaches the files and MCP resources a message mentions
-// with @, saying what it attached.
-func (c *chat) attachMentions(text string) string {
+// mentions returns what adds to a message the files and MCP resources that
+// typed, the part of it the user wrote, mentions with @, with a note about
+// each. The function may run on another goroutine.
+func (c *chat) mentions() func(ctx context.Context, text, typed string) (string, []attached) {
 	var attach func(string) (tools.Attachment, error)
 	if c.opts.Files != nil {
 		attach = c.opts.Files.Attach
 	}
-	var resource func(string, string) (string, error)
-	servers := map[string]bool{}
-	if m := c.opts.MCP; m != nil {
-		servers = m.Servers()
-		resource = func(server, uri string) (string, error) {
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			return m.ReadResource(ctx, server, uri)
+	m, session := c.opts.MCP, c.opts.Session
+	return func(ctx context.Context, text, typed string) (string, []attached) {
+		var resource func(string, string) (string, error)
+		servers := map[string]bool{}
+		if m != nil {
+			servers = m.Servers()
+			resource = func(server, uri string) (string, error) {
+				rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				content, err := m.ReadResource(rctx, server, uri)
+				if err == nil {
+					session.Taint()
+				}
+				return content, err
+			}
 		}
+		// expandMentions returns typed with the attachments after it.
+		full, notes := expandMentions(typed, attach, resource, servers)
+		return text + strings.TrimPrefix(full, typed), notes
 	}
-	full, notes := expandMentions(text, attach, resource, servers)
-	for _, n := range notes {
-		if n.ok {
-			c.r.println(c.st.gray("  " + c.term.sym().elbow + " " + n.text))
-		} else {
-			c.r.println(c.st.yellow("  " + c.term.sym().elbow + " " + n.text))
-		}
-	}
-	return full
 }
 
 type chat struct {
@@ -268,6 +285,9 @@ type chat struct {
 	inBox     bool     // a box is on screen
 	typed     []string // the lines typed into it so far
 	lastUsage []string // the last turn's context use and speed, for its footer
+	// lastContext is the provider's token count for the next request; 0
+	// when unknown. The fullscreen UI shows it with lastUsage.
+	lastContext int
 
 	// The goal (goal.go), and how the last turn went.
 	goal, lastGoal *goal
@@ -794,7 +814,7 @@ func (c *chat) Approve(ctx context.Context, run *agent.ToolRun) (agent.Approval,
 		}
 	}
 	if run.Tainted {
-		question += c.st.gray(" (web content is in the conversation)")
+		question += c.st.gray(" (web or MCP content is in the conversation)")
 	}
 	if run.Agent != "" {
 		question = "The subagent " + run.Agent + " asks: " + question
@@ -853,19 +873,20 @@ func parseApproval(line string) (agent.Approval, bool) {
 // printDiff shows a unified diff in color, indented, up to maxLines lines.
 func (c *chat) printDiff(diff string, maxLines int) {
 	lines := strings.Split(strings.TrimRight(diff, "\n"), "\n")
+	kinds := tools.DiffKinds(lines)
 	for i, l := range lines {
 		if i == maxLines {
 			c.r.println(c.st.gray(fmt.Sprintf("    … %d more lines", len(lines)-maxLines)))
 			break
 		}
-		switch {
-		case strings.HasPrefix(l, "+++"), strings.HasPrefix(l, "---"):
+		switch kinds[i] {
+		case 'h':
 			l = c.st.gray(l)
-		case strings.HasPrefix(l, "@@"):
+		case '@':
 			l = c.st.cyan(l)
-		case strings.HasPrefix(l, "+"):
+		case '+':
 			l = c.st.green(l)
-		case strings.HasPrefix(l, "-"):
+		case '-':
 			l = c.st.red(l)
 		}
 		c.r.println("    " + l)

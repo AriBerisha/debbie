@@ -429,6 +429,7 @@ func connectClaude(ctx context.Context, c *Conn, p config.Provider) (*Conn, erro
 	case ctx.Err() == nil:
 		c.Warnings = append(c.Warnings, "can't ask Claude what "+p.Model+" supports ("+err.Error()+"); going by its name")
 	}
+	c.Reported = info.ContextWindow
 	c.ContextWindow = p.ContextWindow
 	if c.ContextWindow == 0 {
 		c.ContextWindow = info.ContextWindow

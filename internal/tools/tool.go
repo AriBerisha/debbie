@@ -72,6 +72,7 @@ func outsideWrite(call *Call, abs string) {
 // Call is a prepared tool call.
 type Call struct {
 	Kind    Kind
+	File    string   // a file shown by a read or edit, for previewing the result
 	Summary string   // one line for the UI, such as "read_file src/main.go"
 	Preview string   // what an approval prompt shows: a diff, a command
 	Outside []string // paths outside the workspace that the call touches

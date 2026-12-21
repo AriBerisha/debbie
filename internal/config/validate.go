@@ -81,6 +81,7 @@ func (v *validator) warnf(format string, args ...any) {
 }
 
 func (c *Config) validate(v *validator) {
+	c.RC.validate(v)
 	if c.Version > CurrentVersion {
 		v.errorf("version", "%d is newer than this build of %s supports (%d)", c.Version, app.Name, CurrentVersion)
 	} else if c.Version < 0 {
@@ -205,7 +206,7 @@ func (p *Provider) validate(v *validator, name string) {
 		v.errorf(path+".adapter", "unknown adapter %q (use openai, openai-responses or anthropic)", p.Adapter)
 	}
 
-	u, err := checkBaseURL(p.BaseURL)
+	u, err := CheckBaseURL(p.BaseURL)
 	if err != nil {
 		v.errorf(path+".base_url", "%v", err)
 	}
@@ -294,9 +295,9 @@ func (p *Provider) validate(v *validator, name string) {
 	}
 }
 
-// checkBaseURL checks a provider URL and returns it parsed. Messages never
+// CheckBaseURL checks a provider URL and returns it parsed. Messages never
 // repeat the URL, which could hold credentials.
-func checkBaseURL(raw string) (*url.URL, error) {
+func CheckBaseURL(raw string) (*url.URL, error) {
 	if raw == "" {
 		return nil, errors.New("missing")
 	}

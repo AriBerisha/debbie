@@ -122,7 +122,7 @@ func Retryable(err error) bool {
 	if errors.As(err, &idle) || errors.Is(err, ErrIncomplete) {
 		return false
 	}
-	if errors.Is(err, syscall.ECONNREFUSED) {
+	if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, connRefusedWindows) {
 		return false
 	}
 	var netErr net.Error
@@ -131,6 +131,10 @@ func Retryable(err error) bool {
 	}
 	return errors.As(err, &netErr) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET)
 }
+
+// connRefusedWindows is what Windows calls a refused connection
+// (WSAECONNREFUSED); there syscall.ECONNREFUSED is a number of Go's own.
+const connRefusedWindows = syscall.Errno(10061)
 
 // waitBeforeRetry is retryWait; tests shorten it.
 var waitBeforeRetry = retryWait

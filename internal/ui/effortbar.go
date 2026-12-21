@@ -427,20 +427,27 @@ func blankCells(n int) []cell {
 	return cells
 }
 
-// clip shortens s to n runes.
+// clip shortens s to n columns.
 func clip(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return string(r[:max(0, n-1)]) + "…"
+	if textWidth(s) > n {
+		return cutText(s, n-1) + "…"
 	}
 	return s
 }
 
-// clipLeft shortens s to n characters from the left, keeping its end.
+// clipLeft shortens s to n columns from the left, keeping its end.
 func clipLeft(s string, n int) string {
-	if r := []rune(s); len(r) > n {
-		return "…" + string(r[len(r)-max(0, n-1):])
+	w := textWidth(s)
+	if w <= n {
+		return s
 	}
-	return s
+	for i, r := range s {
+		if w <= n-1 {
+			return "…" + s[i:]
+		}
+		w -= runeWidth(r)
+	}
+	return "…"
 }
 
 // minSliderColumns is the narrowest terminal the slider is drawn in;

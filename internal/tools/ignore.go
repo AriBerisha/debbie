@@ -5,6 +5,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path"
@@ -26,6 +27,7 @@ type ignoreRule struct {
 func parseIgnore(data []byte, base string) []ignoreRule {
 	var rules []ignoreRule
 	sc := bufio.NewScanner(bytes.NewReader(data))
+	sc.Buffer(nil, max(bufio.MaxScanTokenSize, len(data)+1))
 	for sc.Scan() {
 		line := strings.TrimSuffix(sc.Text(), "\r")
 		if line == "" || line[0] == '#' {
@@ -34,6 +36,9 @@ func parseIgnore(data []byte, base string) []ignoreRule {
 		// Trailing spaces don't count unless escaped with a backslash.
 		for strings.HasSuffix(line, " ") && !strings.HasSuffix(line, `\ `) {
 			line = line[:len(line)-1]
+		}
+		if line == "" {
+			continue
 		}
 		r := ignoreRule{base: base}
 		switch {
@@ -86,8 +91,18 @@ func ignored(rules []ignoreRule, rel string, isDir, fold bool) bool {
 // errWalkLimit stops a walk that has visited too many entries.
 var errWalkLimit = errors.New("too many files")
 
-// maxWalkEntries bounds how many entries a single walk visits.
-const maxWalkEntries = 200_000
+// maxWalkEntries bounds how many entries a single walk visits; tests lower
+// it.
+var maxWalkEntries = 200_000
+
+// walkNote tells the model that a search stopped before it had seen
+// everything, "" when err doesn't say so.
+func walkNote(err error) string {
+	if !errors.Is(err, errWalkLimit) {
+		return ""
+	}
+	return fmt.Sprintf("[The search stopped after %d files and folders, so there may be more; search a folder below with path]\n", maxWalkEntries)
+}
 
 // walker visits the files in the workspace, skipping .git directories and
 // whatever .gitignore files exclude. Symbolic links and junctions are
@@ -133,7 +148,11 @@ func (w *walker) walk(ctx context.Context, dir string, fn walkFunc) error {
 }
 
 func (w *walker) readRules(relDir string) []ignoreRule {
-	data, err := os.ReadFile(filepath.Join(w.root, filepath.FromSlash(relDir), ".gitignore"))
+	name := filepath.Join(w.root, filepath.FromSlash(relDir), ".gitignore")
+	if fi, err := os.Lstat(name); err != nil || fi.Mode()&(fs.ModeSymlink|specialFile) != 0 {
+		return nil // git doesn't follow a link there either
+	}
+	data, err := os.ReadFile(name)
 	if err != nil {
 		return nil
 	}

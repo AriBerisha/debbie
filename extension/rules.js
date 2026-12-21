@@ -9,7 +9,7 @@ export const DEFAULT_SITES = ["youtube.com"];
 // machine or its network, which the agent never opens.
 function isLocal(host) {
   return /^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":") || host.startsWith("[") ||
-    host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || !host.includes(".");
+    host === "localhost" || /\.(localhost|local|internal)$/.test(host) || !host.includes(".");
 }
 
 // siteOf turns what the user typed, a name or a URL, into a site as the
@@ -95,22 +95,40 @@ export function originsFor(site) {
 // the user always confirms, even in yolo (SPEC §20.6): buying, paying,
 // subscribing, joining, donating, sending, deleting, posting, signing in,
 // up or out, accepting terms, granting access, liking, reporting. The CLI
-// has the same list (internal/browser/rules.go).
+// has the same list (internal/browser/interact.go).
 const CONFIRM = /\b(buy|purchase|pay|payment|order|checkout|check out|subscribe|unsubscribe|join|donate|transfer|send|delete|remove|publish|post|comment|sign up|signup|sign in|signin|sign out|signout|log in|login|log out|logout|register|accept|agree|allow|authori[sz]e|grant|like|dislike|report)\b/i;
 
+// leadsTo is the address a click on an element opens, "" when it has none
+// or only runs the page's script. The page chooses the role, and may mark a
+// link up as a button: its address counts all the same.
+export function leadsTo(el) {
+  const href = String(el.href || "");
+  return el.role !== "link" && href.startsWith("javascript:") ? "" : href;
+}
+
+// addressWords is what an address says after its host, as words. Each
+// escape is decoded by itself: a stray percent sign, which
+// decodeURIComponent refuses, must not hide the rest.
+function addressWords(address) {
+  return address.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/?#]*/i, "").split("#")[0]
+    .replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/[/?&=_.-]+/g, " ");
+}
+
 // confirmReason returns the word that makes a click always ask first, ""
-// when none does. A link is judged by its address, since its text is
+// when none does. An address is judged whatever the element is. A plain
+// link that leads to another page is judged by it alone, since its text is
 // whatever the page says, such as a video's title; anything else by its
-// label and its form's action.
+// label and its form's action too, and so is a link that stays on the page
+// (href="#"), which is a button in all but name. el.page is the page it is
+// on.
 export function confirmReason(el) {
-  let text = `${String(el.name || "").slice(0, 100)} ${el.formAction || ""}`;
-  if (el.role === "link" && !el.formAction) {
-    try {
-      const u = new URL(el.href);
-      text = decodeURIComponent(u.pathname + u.search).replace(/[/?&=_.-]+/g, " ");
-    } catch {
-      text = "";
-    }
+  const address = leadsTo(el);
+  const form = String(el.formAction || "");
+  const stays = address.split("#")[0] === String(el.page || "").split("#")[0];
+  let text = addressWords(address);
+  if (el.role !== "link" || form || !address || stays) {
+    text += ` ${String(el.name || "").slice(0, 100)} ${form} ${addressWords(form)}`;
   }
   const m = CONFIRM.exec(text);
   return m ? m[1].toLowerCase() : "";

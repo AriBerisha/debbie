@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -15,6 +14,7 @@ import (
 	"debbie/internal/effort"
 	"debbie/internal/mcp"
 	"debbie/internal/provider"
+	"debbie/internal/remote"
 	"debbie/internal/setup"
 	"debbie/internal/tools"
 )
@@ -27,12 +27,16 @@ import (
 // a turn on another goroutine, posts what happens as functions to run.
 type fullscreen struct {
 	*chat
-	kb    keyboard
-	scr   screen
-	posts chan func()
-	convo // the main conversation
-	ed    *editor
-	size  func() (cols, rows int)
+	kb               keyboard
+	scr              screen
+	posts            chan func()
+	closed           <-chan struct{} // detached conversations stop accepting posts on close
+	changingProvider bool
+	convo            // the main conversation
+	ed               *editor
+	size             func() (cols, rows int)
+	rc               *remoteSession
+	rcRequests       <-chan remote.Request // nil unless /rc is on
 
 	width, height int
 	scroll        int      // conversation rows scrolled back; 0 follows the end
@@ -70,6 +74,7 @@ type fullscreen struct {
 
 	panel      panel              // a dialog above the input box; nil for none
 	under      panel              // the panel an approval covers, shown again after it
+	promptSlot chan struct{}      // one outstanding approval or question per conversation
 	completion int                // the highlighted command completion; -1 for none
 	btwCancel  context.CancelFunc // stops the side question being answered
 	frame      int
@@ -147,6 +152,10 @@ func (f *fullscreen) closePanel() {
 // It returns false, before drawing anything, when the terminal can't do
 // it, and the caller falls back to line mode.
 func runFullscreen(c *chat) (code int, ok bool) {
+	return runScreenCommand(c, "")
+}
+
+func runScreenCommand(c *chat, first string) (code int, ok bool) {
 	if c.openKeys == nil || c.term.out == nil {
 		return 0, false
 	}
@@ -155,6 +164,10 @@ func runFullscreen(c *chat) (code int, ok bool) {
 		return 0, false
 	}
 	f := newFullscreen(c, kb, func() (int, int) { return fitScreen(c.term.out) })
+	if first != "" {
+		f.replay(c.opts.Session.History())
+		f.command(first)
+	}
 	if c.opts.MCP != nil {
 		c.opts.MCP.Subscribe(func(e mcp.Event) {
 			f.post(func() {
@@ -175,6 +188,7 @@ func newFullscreen(c *chat, kb keyboard, size func() (int, int)) *fullscreen {
 		kb:         kb,
 		scr:        screen{out: c.out, color: c.term.Color, trueColor: c.term.TrueColor},
 		posts:      make(chan func(), 256),
+		promptSlot: make(chan struct{}, 1),
 		convo:      convo{tr: transcript{t: c.term}, tools: map[*agent.ToolRun]*entry{}},
 		views:      map[int]*subagentView{},
 		stripFocus: -1,
@@ -223,6 +237,7 @@ func (f *fullscreen) refreshBanner() {
 }
 
 func (f *fullscreen) run() int {
+	defer f.stopRemote()
 	io.WriteString(f.out, enterFullscreen)
 	f.out.Flush()
 	defer func() {
@@ -263,9 +278,14 @@ func (f *fullscreen) run() int {
 			resized = ev.kind == evResize
 		case fn := <-f.posts:
 			fn()
+		case req := <-f.rcRequests:
+			f.handleRemote(req)
 		case <-tick.C:
 			f.frame++
 			f.watchChrome()
+			if f.rc != nil {
+				f.publishRemote()
+			}
 			// A console doesn't always say its window changed size:
 			// conhost is silent when the window shrank but not its buffer.
 			if w, h := f.size(); w != f.scr.width || h != f.scr.height {
@@ -703,12 +723,15 @@ func (f *fullscreen) statusRow(width int) []span {
 	if e := f.effortShown(); e != "" {
 		more = append(more, "effort "+e)
 	}
-	more = append(more, f.lastUsage...)
+	more = f.appendUsage(more)
 	tail := ""
 	if len(more) > 0 {
 		tail = " · " + strings.Join(more, " · ")
 	}
 	mode, web, goal := f.modeLabel(), f.webLabel(), f.goalIndicator()
+	if f.rc != nil {
+		mode = append([]span{bolded("rc on · ", inkCyan)}, mode...)
+	}
 	line := func(parts ...[]span) []span {
 		out := []span{plain("  ")}
 		for _, p := range parts {
@@ -790,7 +813,7 @@ func (f *fullscreen) modeLabel() []span {
 }
 
 // webLabel shows web access in the status line, when it is on, and that
-// web content is in the conversation.
+// the conversation is tainted, which only matters then.
 func (f *fullscreen) webLabel() []span {
 	if f.opts.Web == nil {
 		return nil
@@ -802,7 +825,7 @@ func (f *fullscreen) webLabel() []span {
 	case config.WebYolo:
 		out = append(append(out, grayed(" · ")), shimmer("web yolo", yoloRed, yoloGlow, time.Now())...)
 	}
-	if f.opts.Session.Tainted() {
+	if out != nil && f.opts.Session.Tainted() {
 		out = append(out, grayed(" · "), inked("tainted", inkYellow))
 	}
 	return out
@@ -814,6 +837,7 @@ func (f *fullscreen) webLabel() []span {
 // question, at the user's request (2026-10-30), so it is a press away; its
 // label shimmers red while it is on.
 func (f *fullscreen) cycleMode() {
+	f.clearRemotePlan()
 	s := f.opts.Session
 	switch s.Mode() {
 	case config.ApprovalDefault:
@@ -850,6 +874,12 @@ func (f *fullscreen) handle(ev event) {
 }
 
 func (f *fullscreen) key(p keyPress) {
+	// Always reachable, even while a tool approval owns the keyboard.
+	if p.ctrl('g') && f.rc != nil {
+		f.stopRemote()
+		f.flash("remote control off")
+		return
+	}
 	// Ctrl+Shift+C (where the terminal tells it from Ctrl+C: the Windows
 	// console) and Ctrl+Insert copy: the text selected, or all of the input
 	// box.
@@ -1346,34 +1376,20 @@ func (f *fullscreen) sendAs(shown, text string) { f.sendMessage(shown, text, tex
 // the user's. The user's own messages attach the files and resources that
 // typed, what they typed, mentions.
 func (f *fullscreen) sendMessage(shown, text, typed string) {
-	var attach func(string) (tools.Attachment, error)
-	if f.opts.Files != nil {
-		attach = f.opts.Files.Attach
-	}
-	m := f.opts.MCP
+	attach := f.mentions()
 	f.startTurn(shown, func(ctx context.Context) (string, []attached, error) {
 		if shown == "" {
 			return text, nil, nil
 		}
-		var resource func(string, string) (string, error)
-		servers := map[string]bool{}
-		if m != nil {
-			servers = m.Servers()
-			resource = func(server, uri string) (string, error) {
-				rctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				defer cancel()
-				return m.ReadResource(rctx, server, uri)
-			}
-		}
-		// expandMentions returns typed with the attachments after it.
-		full, notes := expandMentions(typed, attach, resource, servers)
-		return text + strings.TrimPrefix(full, typed), notes, nil
+		full, notes := attach(ctx, text, typed)
+		return full, notes, nil
 	})
 }
 
 // startTurn starts a turn. shown is the user's message as the conversation
 // shows it ("" for none); prepare, on the turn's goroutine, makes the text
-// the model gets, and notes what it attached, before the turn runs.
+// the model gets, and notes what it attached, before the turn runs; nil
+// sends what background agents reported.
 func (f *fullscreen) startTurn(shown string, prepare func(ctx context.Context) (string, []attached, error)) {
 	var user *entry
 	if shown != "" {
@@ -1384,6 +1400,11 @@ func (f *fullscreen) startTurn(shown string, prepare func(ctx context.Context) (
 	f.turnTools = 0
 	f.opts.Session.SetAutoCompact(f.autoCompactAt(), f.opts.Status.ContextWindow)
 	go func() {
+		if prepare == nil {
+			res, err := f.opts.Session.SendReports(ctx, f)
+			f.post(func() { f.finish(res, err) })
+			return
+		}
 		text, notes, err := prepare(ctx)
 		if len(notes) > 0 && user != nil {
 			f.post(func() {
@@ -1420,7 +1441,22 @@ func (f *fullscreen) runPrompt(command, args string) {
 	})
 }
 
-func (f *fullscreen) post(fn func()) { f.posts <- fn }
+func (f *fullscreen) post(fn func()) {
+	if f.closed == nil {
+		f.posts <- fn
+		return
+	}
+	select {
+	case <-f.closed:
+	case f.posts <- func() {
+		select {
+		case <-f.closed:
+		default:
+			fn()
+		}
+	}:
+	}
+}
 
 // finish ends a turn: it reports how it ended, updates the status line and
 // sends the next queued message.
@@ -1453,7 +1489,8 @@ func (f *fullscreen) finish(res agent.Result, err error) {
 	if w := f.unsavedWarning(); w != "" {
 		f.notice("warning: "+w, inkYellow)
 	}
-	f.lastUsage = append(f.usage(res), f.costPart()...)
+	f.lastContext = contextUsed(res)
+	f.lastUsage = append(f.turnSpeed(res), f.costPart()...)
 	next := func() { f.goalStep(err, res.Stopped) }
 	if used := contextUsed(res); used > 0 && err == nil {
 		if at := f.autoCompactAt(); at > 0 && used >= at {
@@ -1477,8 +1514,8 @@ func (f *fullscreen) sendQueued() {
 		return
 	}
 	// With nothing to send, what background agents reported starts a turn.
-	if report := f.opts.Session.ReportsMessage(); report != "" {
-		f.sendAs("", report)
+	if f.opts.Session.PendingReports() > 0 {
+		f.startTurn("", nil)
 	}
 }
 
@@ -1559,7 +1596,7 @@ func (f *fullscreen) compact(focus string, next func()) {
 				f.say("Compaction failed: "+err.Error(), inkYellow)
 			default:
 				f.showCompacted(res)
-				f.lastUsage = contextEstimate(res.After)
+				f.lastContext, f.lastUsage = 0, contextEstimate(res.After)
 				f.scroll = 0
 			}
 			if next != nil {
@@ -1618,33 +1655,36 @@ func autoCompact(opts *ChatOptions, arg string) (string, bool) {
 	return fmt.Sprintf("The conversation is compacted when its context reaches %s tokens%s.", kTokens(at()), saved), true
 }
 
-// usage describes the turn that just ended for the status line: context
-// use and speed.
-func (f *fullscreen) usage(res agent.Result) []string {
-	var parts []string
+// Keep the last turn's speed and cost when the user changes the window.
+// Both the browser and terminal show usage against the current settings.
+func (f *fullscreen) appendUsage(parts []string) []string {
+	used := f.lastContext
+	if used <= 0 {
+		return append(parts, f.lastUsage...)
+	}
+	if w := f.opts.Status.ContextWindow; w > 0 {
+		parts = append(parts, fmt.Sprintf("ctx %d%% (%s/%s)", used*100/w, kTokens(used), kTokens(w)))
+	} else {
+		parts = append(parts, "ctx "+kTokens(used)+" tokens")
+	}
+	parts = append(parts, f.lastUsage...)
+	if at := f.autoCompactAt(); at > 0 && used >= at*3/4 && used < at {
+		parts = append(parts, fmt.Sprintf("compacts at %s", kTokens(at)))
+	}
+	return parts
+}
+
+func (f *fullscreen) turnSpeed(res agent.Result) []string {
 	output := f.deltas
-	if u := res.Usage; u != nil {
-		used := contextUsed(res)
-		if w := f.opts.Status.ContextWindow; w > 0 {
-			parts = append(parts, fmt.Sprintf("ctx %d%% (%s/%s)", used*100/w, kTokens(used), kTokens(w)))
-		} else {
-			parts = append(parts, "ctx "+kTokens(used)+" tokens")
-		}
-		if u.Output > 0 {
-			output = u.Output
-		}
+	if u := res.Usage; u != nil && u.Output > 0 {
+		output = u.Output
 	}
 	if !f.firstDelta.IsZero() && output > 1 {
 		if gen := time.Since(f.firstDelta).Seconds(); gen >= minSpeedSeconds {
-			parts = append(parts, fmt.Sprintf("%.1f tok/s", float64(output)/gen))
+			return []string{fmt.Sprintf("%.1f tok/s", float64(output)/gen)}
 		}
 	}
-	if used := contextUsed(res); used > 0 {
-		if at := f.autoCompactAt(); at > 0 && used >= at*3/4 && used < at {
-			parts = append(parts, fmt.Sprintf("compacts at %s", kTokens(at)))
-		}
-	}
-	return parts
+	return nil
 }
 
 // The agent.Host methods, called on the turn's goroutine.
@@ -1713,6 +1753,14 @@ func (f *fullscreen) ToolEnd(run *agent.ToolRun) {
 
 // Approve shows the call and asks in a panel whether it may run.
 func (f *fullscreen) Approve(ctx context.Context, run *agent.ToolRun) (agent.Approval, error) {
+	// A background subagent can need approval while the main turn is
+	// asking a question. Don't cover or displace an unanswered prompt.
+	select {
+	case f.promptSlot <- struct{}{}:
+		defer func() { <-f.promptSlot }()
+	case <-ctx.Done():
+		return agent.Approval{}, ctx.Err()
+	}
 	snap := *run
 	answer := make(chan agent.Approval, 1)
 	var inView bool // the call asks in its subagent's view, where it stays
@@ -1769,7 +1817,7 @@ var helpKeys = []string{
 	"ctrl+z undoes a change to the input, ctrl+y redoes it · ctrl+w and ctrl+delete delete a word · ctrl+u and ctrl+k to the line's start or end",
 	"PgUp/PgDn and the wheel scroll · ctrl+↑↓ jump between your messages · ctrl+f finds text · ctrl+home/end go to the top or end",
 	"ctrl+o shows thinking and output · ctrl+l redraws · ctrl+c clears, twice interrupts a turn or quits",
-	"shift+tab cycles the approval mode: default, auto-edit, plan (yolo only through /mode yolo)",
+	"shift+tab cycles the approval mode: default, plan, editor, auto-edit, yolo",
 	"@ attaches a file (Tab completes it) · drag to select and copy, double-click a word, triple-click a line",
 	"↓ from an empty box shows the agents: enter opens one, delete stops it, ctrl+c stops the one on screen",
 }
@@ -1871,6 +1919,7 @@ func (f *fullscreen) modeCommand(arg string) {
 		f.confirmYolo(false)
 		return
 	default:
+		f.clearRemotePlan()
 		s.SetMode(mode)
 	}
 	f.say("Approval mode: "+s.Mode()+" ("+modeDescriptions[s.Mode()]+")", ink{})
@@ -1899,6 +1948,7 @@ func (f *fullscreen) pickMode() {
 			f.post(func() { f.confirmYolo(false) })
 			return
 		}
+		f.clearRemotePlan()
 		s.SetMode(modeOrder[i])
 		f.say("Approval mode: "+s.Mode()+" ("+modeDescriptions[s.Mode()]+")", ink{})
 	}
@@ -1915,6 +1965,7 @@ func (f *fullscreen) confirmYolo(atStart bool) {
 		chosen: func(f *fullscreen, i int) {
 			s := f.opts.Session
 			if i == 0 {
+				f.clearRemotePlan()
 				s.SetMode(config.ApprovalYolo)
 			} else if atStart {
 				s.SetMode(f.opts.FallbackMode)
@@ -1978,9 +2029,11 @@ func (f *fullscreen) providerCommand(arg string) {
 		}
 		ctx, cancel := context.WithCancel(context.Background())
 		f.busy, f.cancel, f.turnStart, f.firstDelta, f.deltas, f.activity = true, cancel, time.Now(), time.Time{}, 0, "Connecting to "+name
+		f.beginProviderChange()
 		go func() {
 			conn, err := f.opts.Use(ctx, name)
 			f.post(func() {
+				f.changingProvider = false
 				f.busy = false
 				if f.cancel != nil {
 					f.cancel()
@@ -1995,10 +2048,7 @@ func (f *fullscreen) providerCommand(arg string) {
 					for _, w := range conn.Warnings {
 						f.say("warning: "+w, inkYellow)
 					}
-					f.opts.Status.Provider, f.opts.Status.Model = conn.Name, conn.Provider.Model
-					f.opts.Status.ContextWindow, f.opts.EffortLevels = conn.ContextWindow, conn.EffortLevels
-					f.opts.AutoCompact = conn.AutoCompact
-					f.lastUsage = nil
+					f.connected(conn)
 					f.refreshBanner()
 					f.say("Now using "+conn.Name+" · "+conn.Provider.Model+".", ink{})
 				}
@@ -2018,6 +2068,7 @@ func (f *fullscreen) providerCommand(arg string) {
 		}
 		var lines []said
 		f.suspend(func() { lines = f.chat.providerCommand(arg) })
+		f.invalidateRemoteModels()
 		f.refreshBanner()
 		f.showSaid(lines)
 	}
@@ -2074,23 +2125,6 @@ func (f *fullscreen) suspend(run func()) {
 
 // The panels.
 
-// optionRows draws a list of options, the chosen one marked.
-func optionRows(f *fullscreen, options []string, sel, width int) [][]span {
-	var rows [][]span
-	digits := len(strconv.Itoa(len(options))) // ten options and more keep their texts in line
-	for i, o := range options {
-		l := look{}
-		mark := "   "
-		if i == sel {
-			l = look{fg: inkCyan, bold: true}
-			mark = " " + f.term.sym().pointer + " "
-		}
-		rows = append(rows, wrap([]span{styled(fmt.Sprintf("%s%*d. ", mark, digits, i+1), l), styled(o, l)}, width, nil,
-			[]span{plain(strings.Repeat(" ", 5+digits))})...)
-	}
-	return rows
-}
-
 // choiceKey moves through options; it returns the option chosen with Enter
 // or its number, and -2 for Esc.
 func choiceKey(p keyPress, sel *int, n int) int {
@@ -2111,6 +2145,7 @@ func choiceKey(p keyPress, sel *int, n int) int {
 
 // choicePanel asks the user to choose one of a few options.
 type choicePanel struct {
+	listing
 	title   []span
 	options []string
 	sel     int
@@ -2118,9 +2153,10 @@ type choicePanel struct {
 }
 
 func (c *choicePanel) rows(f *fullscreen, width int) [][]span {
-	rows := [][]span{rule(width)}
-	rows = append(rows, wrap(c.title, width, []span{plain(" ")}, []span{plain(" ")})...)
-	return append(rows, optionRows(f, c.options, c.sel, width)...)
+	c.begin(width)
+	c.text(c.title...)
+	c.addOptions(f, c.options, c.sel)
+	return c.drawn
 }
 
 func (c *choicePanel) key(f *fullscreen, p keyPress) bool {
@@ -2136,8 +2172,8 @@ func (c *choicePanel) key(f *fullscreen, p keyPress) bool {
 }
 
 func (c *choicePanel) click(f *fullscreen, row int) bool {
-	i := row - (len(c.rows(f, f.width)) - len(c.options))
-	if i < 0 || i >= len(c.options) {
+	i := c.shows(row)
+	if i < 0 {
 		return false
 	}
 	c.chosen(f, i)
@@ -2148,6 +2184,7 @@ func (c *choicePanel) click(f *fullscreen, row int) bool {
 // permission prompt: yes, yes for the session, or no with an optional note
 // typed in the input box.
 type approvalPanel struct {
+	listing
 	run     agent.ToolRun
 	entry   *entry
 	reply   chan agent.Approval
@@ -2202,19 +2239,20 @@ func (a *approvalPanel) question() string {
 }
 
 func (a *approvalPanel) rows(f *fullscreen, width int) [][]span {
-	title := []span{plain(" "), bolded(a.question(), inkYellow)}
+	title := []span{bolded(a.question(), inkYellow)}
 	if a.run.Tainted {
-		title = append(title, grayed(" · web content is in the conversation"))
+		title = append(title, grayed(" · web or MCP content is in the conversation"))
 	}
 	if a.run.Agent != "" {
 		title = append(title, grayed(" · asked by the subagent "), plain(a.run.Agent))
 	}
-	rows := [][]span{rule(width), title}
-	rows = append(rows, optionRows(f, a.options, a.sel, width)...)
+	a.begin(width)
+	a.text(title...)
+	a.addOptions(f, a.options, a.sel)
 	if a.noting {
-		rows = append(rows, []span{grayed("   Type the note below and press Enter; Esc says no without one.")})
+		a.add(-1, []span{grayed("   Type the note below and press Enter; Esc says no without one.")})
 	}
-	return rows
+	return a.drawn
 }
 
 func (a *approvalPanel) key(f *fullscreen, p keyPress) bool {
@@ -2231,11 +2269,11 @@ func (a *approvalPanel) key(f *fullscreen, p keyPress) bool {
 }
 
 func (a *approvalPanel) click(f *fullscreen, row int) bool {
-	if i := row - 2; i >= 0 && i < len(a.options) {
+	i := a.shows(row)
+	if i >= 0 {
 		a.sel = i
-		return a.choose(f, i)
 	}
-	return false
+	return a.choose(f, i)
 }
 
 // choose acts on an option; Esc refuses without a note.
