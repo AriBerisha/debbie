@@ -16,13 +16,13 @@ import (
 )
 
 const (
-	// IdleTimeout is how long a paired browser may go without a touch or a
-	// key before it locks. Reading and streaming don't count. A browser
-	// paired by a link alone then needs a new link from the terminal, so
-	// this is long enough to put the phone down and come back to it.
-	IdleTimeout  = 15 * time.Minute
-	linkLifetime = 5 * time.Minute
-	maxAttempts  = 5
+	// IdleTimeout is how long a signed-in browser may go without a touch or
+	// a key before its session ends and it takes a fresh code. Reading and
+	// streaming don't count.
+	IdleTimeout = 15 * time.Minute
+	idleSeconds = int(IdleTimeout / time.Second)
+	maxAttempts = 5
+	maxWait     = 15 * time.Minute
 )
 
 func newToken() string {
@@ -72,23 +72,49 @@ func UseCode(path, secret, digits string, now time.Time) error {
 var (
 	errCode     = errors.New("Invalid or already used code. Try a fresh six-digit code.")
 	errSaveCode = errors.New("Couldn't record use of the code. Check the config directory permissions.")
-	errLink     = errors.New("Link invalid or expired. Open a new link from /rc in your terminal.")
-	errLimited  = errors.New("Too many attempts. Wait a minute and try a fresh code.")
+	errClosed   = errors.New("Remote control is off.")
 )
 
-// Only one device controls a session at a time. A pairing link can be
-// exchanged once. An unlock ticket requires another OTP and never grants
-// access to a read, a stream or an action by itself.
+// limitError is how many minutes no code is taken.
+type limitError int
+
+func (e limitError) Error() string {
+	return fmt.Sprintf("Too many wrong codes. Try again in %d min.", int(e))
+}
+
+// limiter slows down guessing: five wrong codes cost a minute, five more
+// two, and so on up to maxWait, until a right one. It holds for everyone,
+// since a network can hide who asks; so the wait stays short enough for the
+// user to sit out what a stranger caused.
+type limiter struct {
+	failed, rounds int
+	until          time.Time
+}
+
+func (l *limiter) wait(now time.Time) error {
+	if left := l.until.Sub(now); left > 0 {
+		return limitError((left + time.Minute - 1) / time.Minute)
+	}
+	return nil
+}
+
+func (l *limiter) wrong(now time.Time, err error) error {
+	if l.failed++; l.failed < maxAttempts {
+		return err
+	}
+	pause := min(maxWait, time.Minute<<min(l.rounds, 6))
+	l.failed, l.rounds, l.until = 0, l.rounds+1, now.Add(pause)
+	return l.wait(now)
+}
+
+// Only one browser is signed in at a time. A code from the authenticator
+// starts a session, and it takes another once the session is over.
 type access struct {
 	mu           sync.Mutex
 	secret, path string
-	link         string
-	linkUntil    time.Time
-	unlock       string
 	current      *grant
 	timer        *time.Timer
-	failed       int
-	blockedUntil time.Time
+	limit        limiter
 	closed       bool
 }
 
@@ -99,57 +125,29 @@ type grant struct {
 }
 
 type login struct {
-	Token  string `json:"token,omitempty"`
-	Unlock string `json:"unlock,omitempty"`
-	OTP    bool   `json:"otp"`
-	Idle   int    `json:"idle,omitempty"`
+	Token string `json:"token"`
+	Idle  int    `json:"idle"`
 }
 
-func (a *access) issue() string {
+func (a *access) signIn(digits string, now time.Time) (login, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if a.closed {
-		return ""
+		return login{}, errClosed
 	}
-	a.link = newToken()
-	a.linkUntil = time.Now().Add(linkLifetime)
-	return a.link
-}
-
-func (a *access) pair(ticket, digits string, now time.Time) (login, error) {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	if a.current != nil && !now.Before(a.current.expires) {
-		a.revoke()
+	if err := a.limit.wait(now); err != nil {
+		return login{}, err
 	}
-	fromLink := equalToken(a.link, ticket) && now.Before(a.linkUntil)
-	if a.closed || !fromLink && !(a.current == nil && equalToken(a.unlock, ticket)) {
-		return login{}, errLink
+	if err := UseCode(a.path, a.secret, digits, now); err == errCode {
+		return login{}, a.limit.wrong(now, err)
+	} else if err != nil {
+		return login{}, err
 	}
-	if a.secret != "" {
-		if now.Before(a.blockedUntil) {
-			return login{}, errLimited
-		}
-		if digits == "" {
-			return login{OTP: true}, nil
-		}
-		if err := UseCode(a.path, a.secret, digits, now); err != nil {
-			a.failed++
-			if a.failed >= maxAttempts {
-				a.failed = 0
-				a.blockedUntil = now.Add(time.Minute)
-				return login{}, errLimited
-			}
-			return login{}, err
-		}
-		a.failed = 0
-		a.unlock = newToken()
-	}
+	a.limit = limiter{}
 	a.revoke()
-	a.link = ""
 	a.current = &grant{token: newToken(), expires: now.Add(IdleTimeout), done: make(chan struct{})}
 	a.timer = time.AfterFunc(IdleTimeout, a.expire)
-	return login{Token: a.current.token, Unlock: a.unlock, OTP: a.secret != "", Idle: int(IdleTimeout / time.Second)}, nil
+	return login{Token: a.current.token, Idle: idleSeconds}, nil
 }
 
 // revoke, with mu held, also wakes every open event stream.
@@ -188,14 +186,12 @@ func (a *access) check(token string, touch bool) *grant {
 	return g
 }
 
-func (a *access) lock(g *grant, forget bool) {
+// signOut ends a session, unless another has taken its place.
+func (a *access) signOut(g *grant) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if g == a.current {
 		a.revoke()
-		if forget {
-			a.unlock = ""
-		}
 	}
 }
 
@@ -203,18 +199,14 @@ func (a *access) stop() {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	a.revoke()
-	a.link, a.unlock, a.closed = "", "", true
+	a.closed = true
 }
 
-func (a *access) status() (paired, link bool) {
+func (a *access) signedIn() bool {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	now := time.Now()
-	if a.current != nil && !now.Before(a.current.expires) {
+	if a.current != nil && !time.Now().Before(a.current.expires) {
 		a.revoke()
 	}
-	if !now.Before(a.linkUntil) {
-		a.link = ""
-	}
-	return a.current != nil, a.link != ""
+	return a.current != nil
 }

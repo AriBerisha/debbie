@@ -63,40 +63,39 @@ are.
 
 Remote control is off until you turn it on in the terminal, each time. `debbie` listens on
 no port by itself, and no setting, flag or message from the model can start it. `/rc` (or
-`/rc dark`, `/rc plain` for another look) shows what a paired browser will be able to do
+`/rc dark`, `/rc plain` for another look) shows what a signed-in browser will be able to do
 and where it will listen, and waits for your choice; Enter keeps it off. Once you start
-it, `debbie` shows a pairing link with its QR code, good once and for five minutes. Whoever
-opens it first can read the conversation and the project's files, send prompts and approve
-commands as you, so keep the link to yourself. `/rc off`, Ctrl+G or quitting stops it at
-once, and `/rc status` shows what is open.
+it, `debbie` shows the address to open, `http://<this computer's address>:<port>`. Open it
+on any device and sign in with a six-digit code from your authenticator app; the first
+`/rc` has you set that up. After fifteen minutes without your input the session ends, and
+you sign in again with a fresh code. `/rc off`, Ctrl+G or quitting stops it all at once,
+and `/rc status` shows what is open.
+
+Whoever signs in can read the conversation and the project's files, send prompts and
+approve commands as you. One browser is signed in at a time. `/rc otp` replaces or removes
+the authenticator.
 
 Where it listens is yours to tick in that panel, with the arrow keys and Space:
 
 - **This computer** always: a browser on the same machine needs nothing else.
 - **A network of this computer's**: its Wi-Fi, Ethernet or VPN address, each listed by
-  name. A phone on that network opens the link as it is. This is plain HTTP, which that
+  name. A phone on that network opens the address as it is. This is plain HTTP, which that
   network can read, so tick networks you trust.
 - **All interfaces**: every address the computer has, a public one included if it has one.
 
 `debbie` remembers what you ticked and keeps the same port, so the next `/rc` is one
 choice. It starts no tunnel and no proxy: to reach it from anywhere else, point your own
 (a VPN, Cloudflare Tunnel, ngrok, a reverse proxy) at the port it shows, and tell it the
-address once with `/rc url https://your-address`. From then on the links are made for
-that address; `/rc url off` forgets it. Whatever serves that address can read what passes
+address once with `/rc url https://your-address`. From then on the page opens
+there too; `/rc url off` forgets it. Whatever serves that address can read what passes
 through it, so use one you trust.
-
-A link alone pairs. For a code on top of it, set up an authenticator app with
-`/rc otp setup` (time-based codes of six digits): pairing then takes the link and a fresh
-code, and `/rc otp` replaces or removes it. The browser locks after fifteen minutes
-without your input; a fresh code unlocks it, or a new link from the terminal where there
-is no authenticator. One browser is paired at a time.
 
 The first chat in the browser is your terminal's. **New session** starts another
 independent conversation, a Cozy session, in a folder of the project and on a model of its
 own, up to five beside the terminal's; agents show under the session they belong to. Tap
 the context readout below the message box, or type `/context`, for the **Context & effort**
 sliders: they change the selected session and never your saved settings. Providers, the
-authenticator, pairing links and the wider approval modes stay in the terminal, and the
+authenticator and the wider approval modes stay in the terminal, and the
 browser approves one tool call at a time. Files in the browser are read-only and leave out
 dotfiles, ignored paths and key files, but a command you approve there runs as you, as in
 the terminal.

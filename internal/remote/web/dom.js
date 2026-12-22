@@ -73,9 +73,25 @@ export async function copy(text) {
   }
 }
 
-export function theme(name) {
+// What this browser keeps for this address alone: the session, until it is
+// over, and the look the user picked. One set to keep nothing still works,
+// until the page is loaded again.
+export const kept = {
+  get(name) {
+    try { return localStorage.getItem("debbie-" + name) || ""; } catch { return ""; }
+  },
+  set(name, value) {
+    try {
+      if (value) localStorage.setItem("debbie-" + name, value);
+      else localStorage.removeItem("debbie-" + name);
+    } catch {}
+  }
+};
+
+export function theme(name, picked = false) {
   const choice = ["cozy", "dark", "plain"].includes(name) ? name : "cozy";
   document.documentElement.dataset.theme = choice;
+  if (picked) kept.set("theme", choice);
   document.querySelector('meta[name="theme-color"]').content =
     { cozy: "#d3e8e3", dark: "#102d29", plain: "#ffffff" }[choice];
   for (const b of all("[data-pick]")) {

@@ -14,7 +14,7 @@ import (
 
 // Only the operations below are exposed remotely. In particular, a command
 // may not launch a wizard, grant persistent permissions, change providers,
-// edit config or issue another pairing link. Browser-only commands never
+// edit config or change the authenticator. Browser-only commands never
 // reach the dispatcher.
 var rcCommands = []remote.Command{
 	{Name: "/help", About: "Show remote commands"},
@@ -35,7 +35,7 @@ var rcCommands = []remote.Command{
 	{Name: "/web", About: "Check web access or turn it off"},
 	{Name: "/theme", About: "Choose Cozy, Dark or Plain"},
 	{Name: "/clear", About: "Start a new conversation"},
-	{Name: "/lock", About: "Lock this device"},
+	{Name: "/lock", About: "Sign out of this browser"},
 }
 
 var (

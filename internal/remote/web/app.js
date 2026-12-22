@@ -1,5 +1,5 @@
 import { $, all, show, node, icon, button, label, expanded, toast, theme, tail, bottom } from "./dom.js";
-import { connect, action, lock, commandList } from "./client.js";
+import { connect, action, signOut, commandList } from "./client.js";
 import { listFiles, setFiles } from "./files.js";
 import { openTuning, updateTuning } from "./tuning.js";
 import { Transcript, pending } from "./messages.js";
@@ -158,8 +158,8 @@ async function submit(typing) {
   if (text === "/sessions") left(true);
   else if (text === "/files") files(true);
   else if (text === "/theme") settings(true);
-  else if (/^\/theme (cozy|dark|plain)$/.test(text)) theme(text.slice(7));
-  else if (text === "/lock") { lock(); return; }
+  else if (/^\/theme (cozy|dark|plain)$/.test(text)) theme(text.slice(7), true);
+  else if (text === "/lock") { signOut(); return; }
   else if (text === "/new") create();
   else if (text === "/context") openTuning("window");
   else if (text === "/compact auto") openTuning("compact");
@@ -319,7 +319,7 @@ $("contextToggle").onclick = $("tuningMenu").onclick = () => {
   settings(false);
   openTuning("window");
 };
-for (const b of all("[data-pick]")) b.onclick = () => theme(b.dataset.pick);
+for (const b of all("[data-pick]")) b.onclick = () => theme(b.dataset.pick, true);
 $("mode").onclick = () => {
   if (!state) return;
   if (!$("suggestions").hidden) return closeMenu();

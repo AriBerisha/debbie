@@ -11,10 +11,10 @@ import (
 )
 
 // rows deliberately stays out of the transcript. Nothing in this panel
-// is shared with the paired device or included in saved history.
+// is shared with the browser or included in saved history.
 func (p *rcPanel) rows(f *fullscreen, width int) [][]span {
 	p.owners = nil
-	if p.stage == "link" || p.stage == "verify" || p.stage == "enroll" {
+	if p.stage == "open" || p.stage == "verify" || p.stage == "enroll" {
 		return p.pairRows(f, width)
 	}
 	cfg := f.rcConfig()
@@ -24,18 +24,18 @@ func (p *rcPanel) rows(f *fullscreen, width int) [][]span {
 	}
 	if p.stage == "manage" {
 		line("Remote control · authenticator on", inkCyan)
-		line("Changing the key requires a current code and disconnects any paired browser.", inkGray)
+		line("Changing the key requires a current code and signs the browser out.", inkGray)
 	} else {
 		port := "a free port"
 		if p.port != 0 {
 			port = "port " + strconv.Itoa(p.port)
 		}
 		line("Remote control · off · "+port, inkCyan)
-		line("The paired browser reads this chat and the project's files, sends prompts and approves commands as you. Commands run as your OS user and can reach other folders.", inkYellow)
+		line("A signed-in browser reads this chat and the project's files, sends prompts and approves commands as you. Commands run as your OS user and can reach other folders.", inkYellow)
 		if cfg.OTPSecret != "" {
-			line("Pairing takes the link and a code from your authenticator.", inkGray)
+			line("Signing in takes a fresh code from your authenticator, on any device.", inkGray)
 		} else {
-			line("Whoever opens the pairing link first is in, so keep it to yourself. /rc otp setup adds a code.", inkYellow)
+			line("Signing in takes a code from an authenticator app. Set it up once here: it takes a minute.", inkYellow)
 		}
 		if addrs, all, _ := p.listening(); all || len(addrs) > 0 {
 			text := "Other devices connect over plain HTTP, which that network can read: tick only networks you trust."
@@ -51,14 +51,16 @@ func (p *rcPanel) rows(f *fullscreen, width int) [][]span {
 			if all {
 				line("All interfaces takes in any public address this computer has.", inkRed)
 			}
+		} else if len(p.nets) > 0 {
+			line("No network is ticked, so only this computer can open the page. For a phone, go up to the list with ↑ and tick your network with Space.", inkYellow)
 		}
 		if cfg.PublicURL != "" {
-			line("Links are made for your address "+cfg.PublicURL+". Whatever serves it can read what passes. /rc url off forgets it.", inkYellow)
+			line("The page is at your address "+cfg.PublicURL+" too. Whatever serves it can read what passes. /rc url off forgets it.", inkYellow)
 		}
 		if mode := f.opts.Session.Mode(); mode != "default" {
 			line("Current mode · "+mode+" · "+modeDescriptions[mode], inkYellow)
 		}
-		line(fmt.Sprintf("Locks after %d idle minutes. /rc off or Ctrl+G stops it and closes extra sessions.", int(remote.IdleTimeout.Minutes())), inkGray)
+		line(fmt.Sprintf("A session ends after %d idle minutes. /rc off or Ctrl+G stops it and closes extra sessions.", int(remote.IdleTimeout.Minutes())), inkGray)
 	}
 	if p.err != "" {
 		line(p.err, inkRed)
@@ -137,7 +139,6 @@ func (p *rcPanel) themeLabels() []string {
 
 func (p *rcPanel) pairRows(f *fullscreen, width int) [][]span {
 	var text []span
-	linkLine := -1
 	showCode := false
 	line := func(s string, k ink) { text = append(text, inked(s+"\n", k)) }
 	switch p.stage {
@@ -146,7 +147,7 @@ func (p *rcPanel) pairRows(f *fullscreen, width int) [][]span {
 		line("Scan with a TOTP app or enter this private key manually.", ink{})
 		line(p.secret, inkYellow)
 		line("6 digits · 30 seconds · SHA-1", inkGray)
-		line("A code verifies and saves the key. Pair with the next code.", inkGray)
+		line("A code verifies and saves the key. Sign in with the next one.", inkGray)
 		showCode = true
 	case "verify":
 		action := "replace"
@@ -154,49 +155,41 @@ func (p *rcPanel) pairRows(f *fullscreen, width int) [][]span {
 			action = "remove"
 		}
 		line("Enter a fresh code to "+action+" the current authenticator.", inkYellow)
-		line("This disconnects the browser when saved.", inkGray)
-	case "link":
+		line("This signs the browser out when saved.", inkGray)
+	case "open":
 		if f.rc == nil {
 			return [][]span{{grayed(" Remote control is off.")}}
 		}
 		st := f.rc.server.Status()
-		line(fmt.Sprintf("Remote control · %s · port %d", p.theme, st.Port), inkCyan)
+		line(fmt.Sprintf("Remote control is on · port %d", st.Port), inkCyan)
 		if p.note != "" {
 			line(p.note, inkYellow)
 		}
-		if st.Link {
-			line("Private link · one use · 5 min", inkGray)
-			linkLine = len(text)
-			line(p.link, ink{})
-			if f.rcConfig().OTPSecret != "" {
-				line("Then enter a fresh authenticator code.", inkGray)
-			}
-			showCode = true
-		} else if st.Paired {
-			line(fmt.Sprintf("Browser paired. Locks after %d idle minutes.", int(remote.IdleTimeout.Minutes())), inkGreen)
-		} else {
-			line("Link used or expired. Press n for another.", inkGray)
+		line("Open this address on any device and sign in with a code from your authenticator:", ink{})
+		line(p.address, inkGreen)
+		if st.SignedIn {
+			line("A browser is signed in.", inkGreen)
 		}
-		// Who the link is for, and for a tunnel or proxy of the user's own
-		// where to point it.
-		switch base, _, _ := strings.Cut(p.link, "/#t="); {
-		case st.Origin != "" && base == st.Origin:
-			line("For your own address. Its tunnel or proxy points at "+st.Local, inkGray)
-		case base != st.Local:
-			line("For a device on that network, over plain HTTP.", inkGray)
+		// Who the address is for, and for a tunnel or proxy of the user's
+		// own where to point it.
+		switch {
+		case st.Origin != "" && p.address == st.Origin:
+			line("Your own address. Its tunnel or proxy points at "+st.Local, inkGray)
+		case p.address != st.Local:
+			line("For devices on that network, over plain HTTP.", inkGray)
 		case len(st.Addresses) > 1:
 			line("For a browser on this computer.", inkGray)
 		default:
-			line("For a browser on this computer. A tunnel or proxy of yours points at "+st.Local+" and /rc url https://your-address makes the link for it.", inkGray)
+			line("Only this computer can open it. For a phone: /rc off, then /rc, and tick your network in the list.", inkYellow)
 		}
-		keys := "c copy link · n new link"
+		keys := "c copy"
 		if len(st.Addresses) > 1 {
 			keys += " · a other address"
 		}
-		line(keys, inkCyan)
-		line("Esc hide · Ctrl+G stop", inkGray)
+		line(keys+" · Esc hide · Ctrl+G stop", inkCyan)
+		showCode = true
 	}
-	if p.stage != "link" {
+	if p.stage != "open" {
 		line("Code  "+strings.Repeat("●", len(p.digits))+strings.Repeat("·", 6-len(p.digits)), inkCyan)
 		line("Enter verify · Esc cancel", inkGray)
 	}
@@ -206,16 +199,9 @@ func (p *rcPanel) pairRows(f *fullscreen, width int) [][]span {
 	if showCode && len(p.qr) > 0 {
 		qw := textWidth(p.qr[0])
 		// Let the normal panel layout make room for the whole code.
-		// A cut-off QR is worse than the copyable link or manual key.
+		// A cut-off QR is worse than the address or the manual key.
 		if width >= qw+30 && f.height >= len(p.qr)+1 {
-			side, sideWidth := text, width-qw-3
-			// Keep the URL clickable when it fits the terminal but would
-			// wrap alongside the QR. Leave room for the status line.
-			below := linkLine >= 0 && len(p.link) > sideWidth && len(p.link) <= width && f.height >= len(p.qr)+2
-			if below {
-				side = append(text[:linkLine:linkLine], text[linkLine+1:]...)
-			}
-			rows := wrap(side, sideWidth, nil, nil)
+			rows := wrap(text, width-qw-3, nil, nil)
 			style := look{fg: rgbInk(rgb{0, 0, 0}), bg: rgbInk(rgb{255, 255, 255}), reverse: !f.term.Color}
 			for len(rows) < len(p.qr) {
 				rows = append(rows, nil)
@@ -226,9 +212,6 @@ func (p *rcPanel) pairRows(f *fullscreen, width int) [][]span {
 				} else {
 					rows[i] = append([]span{plain(strings.Repeat(" ", qw+3))}, row...)
 				}
-			}
-			if below {
-				rows = append(rows, []span{plain(p.link)})
 			}
 			if len(rows) < f.height {
 				return rows

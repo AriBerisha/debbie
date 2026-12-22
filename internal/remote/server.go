@@ -1,6 +1,7 @@
 package remote
 
 import (
+	"bytes"
 	"context"
 	"embed"
 	"encoding/json"
@@ -11,7 +12,6 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -35,6 +35,7 @@ type Options struct {
 	Port       int
 	Config     config.RemoteControl
 	ConfigPath string
+	Theme      string // cozy, dark or plain
 	Files      *tools.SharedFiles
 	Commands   []Command
 }
@@ -57,7 +58,7 @@ type Server struct {
 
 	mu     sync.Mutex
 	origin string // the HTTPS address of the user's own tunnel or proxy, if they gave one
-	base   string // the address the last link was made for
+	theme  string // the look the terminal chose, until a browser picks its own
 }
 
 // Start is called after the local confirmation. It listens where the user
@@ -65,6 +66,9 @@ type Server struct {
 // outbound request or helper program. How a device elsewhere gets to the
 // port (a VPN, a tunnel, a proxy) is the user's own setup.
 func Start(o Options) (*Server, error) {
+	if o.Config.OTPSecret == "" || o.ConfigPath == "" {
+		return nil, errors.New("remote control needs an authenticator")
+	}
 	var origin string
 	var err error
 	if o.Config.PublicURL != "" {
@@ -88,7 +92,7 @@ func Start(o Options) (*Server, error) {
 	}
 	loopback := netip.AddrFrom4([4]byte{127, 0, 0, 1})
 	s := &Server{
-		local: page(loopback), port: port, origin: origin, open: listeners,
+		local: page(loopback), port: port, origin: origin, theme: o.Theme, open: listeners,
 		access: access{secret: o.Config.OTPSecret, path: o.ConfigPath},
 		feed:   feed{changed: make(chan struct{})},
 		files:  o.Files, commands: o.Commands, requests: make(chan Request),
@@ -141,18 +145,17 @@ func (s *Server) Requests() <-chan Request { return s.requests }
 type Status struct {
 	// Local is the page's address on this computer itself, and Origin the
 	// user's own HTTPS address if they gave one. Addresses is every address
-	// a link can be made for: Origin, then those for other devices, then Local.
-	Local, Origin        string
-	Addresses            []string
-	Port                 int
-	Paired, Link, Closed bool
+	// of the page: Origin, then those for other devices, then Local.
+	Local, Origin    string
+	Addresses        []string
+	Port             int
+	SignedIn, Closed bool
 }
 
 func (s *Server) Status() Status {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	paired, link := s.access.status()
-	st := Status{Local: s.local, Origin: s.origin, Addresses: s.addresses(), Port: s.port, Paired: paired, Link: link}
+	st := Status{Local: s.local, Origin: s.origin, Addresses: s.addresses(), Port: s.port, SignedIn: s.access.signedIn()}
 	select {
 	case <-s.closed:
 		st.Closed = true
@@ -161,8 +164,7 @@ func (s *Server) Status() Status {
 	return st
 }
 
-// addresses, with mu held, is what a link can start with, the likeliest
-// first: the user's own address, then other devices', then this computer's.
+// addresses, with mu held, is where the page is, the likeliest first: the user's own address, then other devices', then this computer's.
 func (s *Server) addresses() []string {
 	var all []string
 	if s.origin != "" {
@@ -172,8 +174,7 @@ func (s *Server) addresses() []string {
 }
 
 // SetOrigin takes the HTTPS address of the user's own tunnel or proxy, from
-// the terminal alone: links are made for it and the page answers to its
-// name. "" forgets it. Whoever serves that address can read what passes.
+// the terminal alone: the page answers to its name. "" forgets it. Whoever serves that address can read what passes.
 func (s *Server) SetOrigin(publicURL string) error {
 	origin := ""
 	if publicURL != "" {
@@ -184,30 +185,15 @@ func (s *Server) SetOrigin(publicURL string) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.origin, s.base = origin, ""
+	s.origin = origin
 	return nil
 }
 
-// Link makes a single-use pairing link for one of the server's addresses:
-// base, or with "" the one of the last link, at first the likeliest. The
-// token is in the fragment, never the request URL.
-func (s *Server) Link(base string) (string, error) {
+// SetTheme changes the look of the page for browsers that picked none.
+func (s *Server) SetTheme(name string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	all := s.addresses()
-	switch {
-	case base != "" && !slices.Contains(all, base):
-		return "", errors.New("remote control has no such address")
-	case base != "":
-		s.base = base
-	case !slices.Contains(all, s.base):
-		s.base = all[0]
-	}
-	ticket := s.access.issue()
-	if ticket == "" {
-		return "", errors.New("remote control is off")
-	}
-	return s.base + "/#t=" + ticket, nil
+	s.theme = name
 }
 
 // allowed keeps other sites' pages out. A request names this computer by
@@ -222,7 +208,7 @@ func (s *Server) allowed(r *http.Request) bool {
 	if !direct && (origin == "" || "https://"+r.Host != origin) {
 		return false
 	}
-	// A link from a camera or messaging app can be a cross-site navigation.
+	// An address from a camera or messaging app can be a cross-site navigation.
 	// The static shell contains no session data. API calls must be same-origin.
 	landing := r.Method == "GET" && r.URL.Path == "/" && r.Header.Get("Sec-Fetch-Mode") == "navigate"
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" && !landing {
@@ -260,7 +246,7 @@ func (s *Server) unknownName(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(http.StatusForbidden)
-	fmt.Fprintf(w, "debbie doesn't know this address yet.\n\nIf it is your own tunnel or proxy, type this in the terminal where debbie runs,\nthen open the new link it shows:\n\n    /rc url %s\n\nOtherwise open the address the terminal shows.\n", origin)
+	fmt.Fprintf(w, "debbie doesn't know this address yet.\n\nIf it is your own tunnel or proxy, type this in the terminal where debbie runs,\nthen load this page again:\n\n    /rc url %s\n\nOtherwise open the address the terminal shows.\n", origin)
 }
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -288,8 +274,11 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
-	token, _ := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	if r.Header.Get("Authorization") == token || token == "" {
+	auth := r.Header.Get("Authorization")
+	token, bearer := strings.CutPrefix(auth, "Bearer ")
+	// Signing in with a code is the one thing that takes no token.
+	signIn := r.Method == "POST" && r.URL.Path == "/api/signin"
+	if (!bearer || token == "") && !signIn {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -298,8 +287,8 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.WriteHeader(http.StatusUnsupportedMediaType)
 			return
 		}
-		if r.URL.Path == "/api/pair" {
-			s.pair(w, r, token)
+		if signIn {
+			s.signIn(w, r)
 			return
 		}
 	}
@@ -328,9 +317,9 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case "POST /api/action":
 		s.action(w, r, g)
 	case "POST /api/activity":
-		w.WriteHeader(http.StatusNoContent)
-	case "POST /api/lock", "POST /api/logout":
-		s.access.lock(g, r.URL.Path == "/api/logout")
+		writeJSON(w, http.StatusOK, map[string]int{"idle": idleSeconds})
+	case "POST /api/signout":
+		s.access.signOut(g)
 		w.WriteHeader(http.StatusNoContent)
 	default:
 		w.WriteHeader(http.StatusNotFound)
@@ -359,6 +348,14 @@ func (s *Server) asset(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		w.WriteHeader(http.StatusNotFound)
 		return
+	}
+	if name == "/index.html" {
+		s.mu.Lock()
+		theme := s.theme
+		s.mu.Unlock()
+		if theme == "dark" || theme == "plain" {
+			data = bytes.Replace(data, []byte(`data-theme="cozy"`), []byte(`data-theme="`+theme+`"`), 1)
+		}
 	}
 	w.Header().Set("Content-Type", kind)
 	w.Write(data)
@@ -400,32 +397,27 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	json.NewEncoder(w).Encode(v)
 }
 
-func (s *Server) pair(w http.ResponseWriter, r *http.Request, token string) {
+func (s *Server) signIn(w http.ResponseWriter, r *http.Request) {
 	var in struct {
 		Code string `json:"code"`
 	}
 	if !decode(w, r, &in, 256) {
 		return
 	}
-	result, err := s.access.pair(token, in.Code, time.Now())
+	result, err := s.access.signIn(in.Code, time.Now())
 	if err != nil {
-		code := http.StatusUnauthorized
-		switch err {
-		case errLimited:
+		code := http.StatusServiceUnavailable
+		if _, limited := err.(limitError); limited {
 			code = http.StatusTooManyRequests
-		case errCode:
+		} else if err == errCode {
 			code = http.StatusForbidden
-		case errSaveCode:
-			code = http.StatusServiceUnavailable
 		}
 		writeJSON(w, code, map[string]string{"error": err.Error()})
 		return
 	}
-	if result.Token != "" {
-		// The terminal can be cleared or switched while nobody is paired.
-		// Let the next UI tick supply a fresh snapshot for this grant.
-		s.Publish(State{}, nil, nil)
-	}
+	// The terminal can be cleared or switched while nobody is signed in. Let
+	// the next UI tick supply a fresh snapshot for this session.
+	s.Publish(State{}, nil, nil)
 	writeJSON(w, http.StatusOK, result)
 }
 

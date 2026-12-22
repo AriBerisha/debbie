@@ -21,7 +21,7 @@ type RemoteControl struct {
 	// or proxy the user points at it keeps working.
 	Port int `json:"port,omitempty"`
 	// PublicURL is an HTTPS address of the user's own that leads to the
-	// port, set with /rc url: pairing links are made for it.
+	// port, set with /rc url: the page answers to its name.
 	PublicURL string `json:"public_url,omitempty"`
 	OTPSecret string `json:"otp_secret,omitempty"`
 }
@@ -29,8 +29,8 @@ type RemoteControl struct {
 // ListenAll in RemoteControl.Listen stands for every interface.
 const ListenAll = "*"
 
-// RemoteOrigin allows just the root of a dedicated HTTPS origin. Fragments
-// belong to pairing, and paths, credentials and queries aren't addresses.
+// RemoteOrigin allows just the root of a dedicated HTTPS origin. Paths,
+// fragments, credentials and queries aren't addresses.
 func RemoteOrigin(raw string) (string, error) {
 	bad := errors.New("use an HTTPS origin without credentials, path, query or fragment")
 	u, err := url.Parse(raw)

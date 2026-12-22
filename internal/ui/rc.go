@@ -16,8 +16,8 @@ import (
 	"debbie/internal/tools"
 )
 
-// /rc is managed only from the local terminal. The pairing link, enrollment
-// key and typed codes live in a temporary panel, never in the transcript,
+// /rc is managed only from the local terminal. The enrollment key
+// and typed codes live in a temporary panel, never in the transcript,
 // input history, session files or the model's conversation.
 type remoteSession struct {
 	group         *cozyGroup
@@ -43,10 +43,9 @@ var rcThemes = []string{"cozy", "dark", "plain"}
 // The choices of the start panel. The first one, where Enter lands, keeps
 // remote control off.
 const (
-	rcKeepOff  = "Keep remote control off"
-	rcWithCode = "Start with link and authenticator"
-	rcLinkOnly = "Start with a link only"
-	rcEnroll   = "Set up an authenticator and start"
+	rcKeepOff = "Keep remote control off"
+	rcStart   = "Start"
+	rcEnroll  = "Set up two-factor sign-in and start"
 )
 
 // rcAddresses lists this computer's addresses for the start panel. A test
@@ -69,11 +68,9 @@ func (c *chat) remoteStatus(rc *remoteSession) string {
 		return "Remote control off · " + auth + " · /rc to start · /rc otp to manage codes"
 	}
 	st := rc.server.Status()
-	state := "waiting for pairing"
-	if st.Paired {
-		state = "browser unlocked"
-	} else if !st.Link {
-		state = "locked"
+	state := "nobody signed in"
+	if st.SignedIn {
+		state = "browser signed in"
 	}
 	msg := fmt.Sprintf("Remote control on · %s · %s · %s · %s · /rc off or Ctrl+G to stop", strings.Join(st.Addresses, ", "), state, auth, rc.theme)
 	if rc.group != nil {
@@ -111,7 +108,7 @@ type rcPanel struct {
 
 	activate, remove    bool
 	secret, digits, err string
-	link, note          string // note is a word on the start, shown with the link
+	address, note       string // note is a word on the start, shown with the address
 	qr                  []string
 	sel                 int
 	choices             []string
@@ -256,7 +253,7 @@ func (f *fullscreen) remoteCommand(arg string) {
 		a := args[0]
 		args = args[1:]
 		switch {
-		case a == "on" || a == "start" || a == "link":
+		case a == "on" || a == "start":
 		case slices.Contains(rcThemes, a):
 			p.theme = a
 		case a == "--theme" && len(args) > 0 && slices.Contains(rcThemes, args[0]):
@@ -281,30 +278,31 @@ func (f *fullscreen) remoteCommand(arg string) {
 			return
 		}
 		f.rc.theme = p.theme
-		f.showLink(p)
+		f.rc.server.SetTheme(p.theme)
+		f.showAddress(p)
 		return
 	}
 	if err := p.listen(cfg.Listen, binds); err != nil {
 		f.rcNote(err.Error(), inkYellow)
 		return
 	}
-	// Pairing takes what the user set up: a link alone, or with an
-	// authenticator its code as well. Which networks the page is on is
-	// theirs to tick, and so is how a device elsewhere gets to it.
-	p.choices = []string{rcKeepOff}
+	// Signing in takes a code from the authenticator, so there has to be one.
+	// Which networks the page is on is the user's to tick, and so is how a
+	// device elsewhere gets to it.
 	switch {
 	case cfg.OTPSecret != "":
-		p.choices = append(p.choices, rcWithCode)
+		p.choices = []string{rcKeepOff, rcStart}
 	case f.opts.Providers != nil && f.opts.Providers.Path != "":
-		p.choices = append(p.choices, rcLinkOnly, rcEnroll)
+		p.choices = []string{rcKeepOff, rcEnroll}
 	default: // no config file to keep an authenticator in
-		p.choices = append(p.choices, rcLinkOnly)
+		f.rcNote("Remote control signs in with an authenticator, which needs a private config file.", inkYellow)
+		return
 	}
 	f.openPanel(p)
 }
 
 // remoteURL is /rc url: the HTTPS address of the user's own tunnel or
-// proxy, which pairing links are made for from then on. It is kept in the
+// proxy, which the page answers to from then on. It is kept in the
 // config, so it is given once; "off" forgets it.
 func (f *fullscreen) remoteURL(p *rcPanel, raw string) {
 	origin := ""
@@ -317,7 +315,7 @@ func (f *fullscreen) remoteURL(p *rcPanel, raw string) {
 		if now == "" {
 			now = "none"
 		}
-		f.rcNote("/rc url https://your-address makes pairing links for your own tunnel or proxy, and /rc url off forgets it. Now: "+now, inkGray)
+		f.rcNote("/rc url https://your-address lets the page be opened through your own tunnel or proxy, and /rc url off forgets it. Now: "+now, inkGray)
 		return
 	case "off", "none", "remove", "forget":
 	default:
@@ -338,9 +336,9 @@ func (f *fullscreen) remoteURL(p *rcPanel, raw string) {
 		switch {
 		case failed: // said above; what was kept before still is
 		case origin == "":
-			f.rcNote("Pairing links are for this computer's own addresses again.", inkGray)
+			f.rcNote("The page is at this computer's own addresses alone again.", inkGray)
 		case kept:
-			f.rcNote("Saved. /rc makes its pairing links for "+origin+".", inkGreen)
+			f.rcNote("Saved. With /rc on, the page is at "+origin+" too.", inkGreen)
 		default:
 			f.rcNote("Start /rc first, then give the address: there is no config file to keep it in.", inkYellow)
 		}
@@ -350,23 +348,19 @@ func (f *fullscreen) remoteURL(p *rcPanel, raw string) {
 		f.rcNote(err.Error(), inkYellow)
 		return
 	}
-	f.showLink(p)
+	f.showAddress(p)
 }
 
-// showLink opens the panel on a new pairing link of a running remote
-// control, or says why there is none.
-func (f *fullscreen) showLink(p *rcPanel) {
-	if p.setLink(f, ""); p.stage != "link" {
-		f.rcNote("No pairing link: "+p.err+".", inkYellow)
-		return
-	}
+// showAddress opens the panel on where a running remote control is.
+func (f *fullscreen) showAddress(p *rcPanel) {
+	p.setAddress(f.rc.server.Status().Addresses[0])
 	f.openPanel(p)
 }
 
 // startRemote opens remote control where where says. The rest of the
 // options is the session's.
 func (f *fullscreen) startRemote(where remote.Options, theme string) error {
-	o := remote.Options{Listen: where.Listen, All: where.All, Port: where.Port, Config: f.rcConfig(), Commands: rcCommands}
+	o := remote.Options{Listen: where.Listen, All: where.All, Port: where.Port, Theme: theme, Config: f.rcConfig(), Commands: rcCommands}
 	if m := f.opts.Providers; m != nil {
 		o.ConfigPath = m.Path
 	}
@@ -420,19 +414,10 @@ func (p *rcPanel) setQR(text string) {
 	p.qr = remote.QR(text)
 }
 
-// setLink shows a new pairing link: for base, one of the server's
-// addresses, or with "" for the address of the last link.
-func (p *rcPanel) setLink(f *fullscreen, base string) {
-	link, err := f.rc.server.Link(base)
-	if err != nil {
-		p.err = err.Error()
-		return
-	}
-	if p.theme != "cozy" {
-		link += "&theme=" + p.theme
-	}
-	p.stage, p.link, p.err = "link", link, ""
-	p.setQR(link)
+// setAddress shows one of the page's addresses, for a camera as well.
+func (p *rcPanel) setAddress(address string) {
+	p.stage, p.address, p.err = "open", address, ""
+	p.setQR(address)
 }
 
 func (p *rcPanel) start(f *fullscreen) bool {
@@ -459,7 +444,7 @@ func (p *rcPanel) start(f *fullscreen) bool {
 			}
 		}
 	}
-	p.setLink(f, "")
+	p.setAddress(f.rc.server.Status().Addresses[0])
 	return false
 }
 
@@ -494,7 +479,7 @@ func (p *rcPanel) submitCode(f *fullscreen) bool {
 		f.rcNote("Authenticator removed. Remote control is off.", inkGray)
 		return true
 	}
-	f.rcNote("Authenticator saved. Use the next code when pairing.", inkGreen)
+	f.rcNote("Authenticator saved. Sign in with the next code it shows.", inkGreen)
 	if p.activate {
 		return p.start(f)
 	}
@@ -523,7 +508,7 @@ func (p *rcPanel) key(f *fullscreen, k keyPress) bool {
 	switch {
 	case k.k == keyEsc:
 		return true
-	case p.stage == "link":
+	case p.stage == "open":
 		if f.rc == nil {
 			return true
 		}
@@ -531,17 +516,10 @@ func (p *rcPanel) key(f *fullscreen, k keyPress) bool {
 		case k.k == keyEnter:
 			return true
 		case k.k == keyRune && k.r == 'c':
-			if f.rc.server.Status().Link {
-				f.copyText(p.link)
-			}
-		case k.k == keyRune && k.r == 'n':
-			p.setLink(f, "")
+			f.copyText(p.address)
 		case k.k == keyRune && k.r == 'a':
-			// The link for the next of the addresses the page has.
-			if all := f.rc.server.Status().Addresses; len(all) > 1 {
-				base, _, _ := strings.Cut(p.link, "/#t=")
-				p.setLink(f, all[(slices.Index(all, base)+1)%len(all)])
-			}
+			all := f.rc.server.Status().Addresses
+			p.setAddress(all[(slices.Index(all, p.address)+1)%len(all)])
 		}
 	case p.stage == "verify" || p.stage == "enroll":
 		switch {

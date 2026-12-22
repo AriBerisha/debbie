@@ -1,23 +1,18 @@
-import { $, show, theme, toast } from "./dom.js";
+import { $, kept, show, theme, toast } from "./dom.js";
 
-// No cookies, persistent storage, credentials in URLs, or external assets.
-// The fragment is scrubbed before the first API call.
-function readLink() {
-  const link = new URLSearchParams(location.hash.slice(1));
-  if (location.hash || location.search) history.replaceState(null, "", "/");
-  if (link.has("t")) theme(link.get("theme"));
-  const key = link.get("t") || "";
-  return /^[a-zA-Z0-9_-]{43}$/.test(key) ? key : "";
-}
+// No cookies, credentials in URLs, or external assets. The browser keeps the
+// session's token until the session is over, so that a reload or a closed
+// tab doesn't end it. The server decides when it is over: then it takes a
+// fresh code.
+theme(kept.get("theme") || document.documentElement.dataset.theme);
 
-let ticket = readLink();
-let unlock = "", active, hooks, generation = 0;
-let lockTimer, warningTimer, touchTimer, lastTouch = 0, deadline = 0, locking;
+let active, hooks, generation = 0;
+let endTimer, warningTimer, touchTimer, lastTouch = 0, deadline = 0, leaving;
 let commands = [];
 export const commandList = () => commands;
 
 function call(path, token, body, signal, keepalive = false) {
-  const headers = { Authorization: "Bearer " + token };
+  const headers = token ? { Authorization: "Bearer " + token } : {};
   const options = { headers, cache: "no-store", mode: "same-origin", redirect: "error", signal, keepalive };
   if (body != null) {
     headers["Content-Type"] = "application/json";
@@ -27,95 +22,105 @@ function call(path, token, body, signal, keepalive = false) {
   return fetch("/api/" + path, options);
 }
 
-function gate(title, message, otp = false) {
+function gate(title, message, code = true) {
   show($("app"), false);
   show($("gate"), true);
   $("gateTitle").textContent = title;
   $("gateText").textContent = message;
   $("code").value = "";
-  show($("pairForm"), otp);
+  show($("pairForm"), code);
   show($("gateError"), false);
-  show($("retry"), false);
-  if (otp) $("code").focus({ preventScroll: true });
+  show($("retry"), !code);
+  if (code) $("code").focus({ preventScroll: true });
 }
 
-async function pair(code = "") {
-  if (!ticket || active) return;
+const ask = (title = "Sign in to Debbie") => gate(title, "Enter the six-digit code from your authenticator.");
+
+function start(token, idle) {
+  kept.set("session", token);
+  active = { token, controller: new AbortController(), idle: idle * 1000, revision: 0 };
+  $("code").value = "";
+  $("idleInfo").textContent = "Signs out after " + idleSpan() + " idle";
+  $("idleLabel").textContent = idleSpan() + " idle sign-out";
+  show($("gate"), false);
+  show($("app"), true);
+  lastTouch = Date.now();
+  resetIdle();
+  hooks.start();
+  const device = active;
+  request("commands").then(res => res.json()).then(list => {
+    if (device === active) commands = list;
+  }).catch(() => {});
+  follow(device);
+}
+
+// enter signs in with a code, or without one goes on with the session this
+// browser has, if it isn't over.
+async function enter(code = "") {
+  if (active) return;
   const id = ++generation;
-  const first = ticket !== unlock;
+  const token = kept.get("session");
+  if (!code && !token) { ask(); return; }
   const opening = $("gate").hidden && setTimeout(() => {
-    if (id === generation && !active) gate("Opening session…", "Waiting for your terminal.");
+    if (id === generation) gate("Opening session…", "Waiting for your terminal.", false);
   }, 450);
   show($("retry"), false);
   show($("gateError"), false);
   $("unlock").disabled = true;
   try {
-    // A quick unlock must not overtake the request to lock this device.
-    if (!first && locking) await locking;
+    // A sign-out on its way must not overtake what follows it.
+    if (leaving) await leaving;
     if (id !== generation) return;
-    const res = await call("pair", ticket, { code }, AbortSignal.timeout(12000));
+    const res = await (code ? call("signin", "", { code }, AbortSignal.timeout(12000))
+      : call("activity", token, {}, AbortSignal.timeout(12000)));
+    if (id !== generation) return;
+    if (!code && res.status === 401) {
+      kept.set("session", "");
+      ask("Session expired");
+      return;
+    }
     const result = await res.json();
     if (id !== generation) return;
-    if (res.status === 401) {
-      ticket = unlock = "";
-      gate("New link needed", "Run /rc in your terminal to get a fresh pairing link.");
-    } else if (!res.ok) {
-      gate(first ? "Pair with Debbie" : "Session locked", "Enter a fresh code from your authenticator.", true);
-      $("gateError").textContent = result.error || "Unable to unlock.";
+    if (res.ok) start(code ? result.token : token, result.idle);
+    else {
+      ask();
+      $("gateError").textContent = result.error || "Unable to sign in.";
       show($("gateError"), true);
-    } else if (result.otp && !result.token) {
-      gate(first ? "Pair with Debbie" : "Session locked", "Enter the six-digit code from your authenticator.", true);
-    } else if (result.token) {
-      ticket = "";
-      unlock = result.unlock || "";
-      active = { token: result.token, controller: new AbortController(), idle: result.idle * 1000, revision: 0 };
-      $("code").value = "";
-      $("idleInfo").textContent = (unlock ? "Unlock with a fresh code after " : "A new pairing link is needed after ") + idleSpan() + " idle";
-      $("idleLabel").textContent = idleSpan() + " idle lock";
-      show($("gate"), false);
-      show($("app"), true);
-      lastTouch = Date.now();
-      resetIdle();
-      hooks.start();
-      const device = active;
-      request("commands").then(res => res.json()).then(list => {
-        if (device === active) commands = list;
-      }).catch(() => {});
-      follow(device);
-    } else {
-      throw new Error();
     }
   } catch {
     if (id !== generation) return;
-    gate("Connection interrupted", "Check that /rc and your connection to the terminal are still active.");
-    show($("retry"), true);
+    gate("No connection", "Check that /rc is on in the terminal and that this device is on the same network.", false);
   } finally {
     clearTimeout(opening);
     if (id === generation) $("unlock").disabled = false;
   }
 }
 
-// A lock invalidates all API responses in flight and drops every view and
-// draft. Only the unlock-only credential survives and it requires a new OTP.
-export function lock(forget = false, notify = true) {
-  const old = active;
+// leave invalidates all API responses in flight and drops every view and
+// draft. The session itself goes on.
+function leave() {
   ++generation;
+  active?.controller.abort();
   active = null;
   commands = [];
-  clearTimeout(lockTimer);
+  clearTimeout(endTimer);
   clearTimeout(warningTimer);
   clearTimeout(touchTimer);
   touchTimer = null;
-  old?.controller.abort();
-  locking = old && notify
-    ? call(forget ? "logout" : "lock", old.token, {}, AbortSignal.timeout(6000), true).catch(() => {})
-    : undefined;
-  if (forget) unlock = "";
-  ticket = unlock;
   hooks.clear();
   $("unlock").disabled = false;
-  if (ticket) gate("Session locked", "Enter a fresh authenticator code to continue.", true);
-  else gate(forget ? "Disconnected" : "Session locked", "Run /rc in your terminal to get a new pairing link.");
+}
+
+function end(title) {
+  // Another tab may have signed in anew since.
+  if (active && kept.get("session") === active.token) kept.set("session", "");
+  leave();
+  ask(title);
+}
+
+export function signOut(title = "Signed out") {
+  if (active) leaving = call("signout", active.token, {}, AbortSignal.timeout(6000), true).catch(() => {});
+  end(title);
 }
 
 // The idle time is the server's, which enforces it.
@@ -129,25 +134,25 @@ function idleSpan() {
 function warnIdle() {
   if (expired()) return;
   const seconds = Math.ceil((deadline - Date.now()) / 1000);
-  $("idleLabel").textContent = "Locks in " + Math.max(1, seconds) + "s";
+  $("idleLabel").textContent = "Signs out in " + Math.max(1, seconds) + "s";
   $("privacy").classList.add("expiring");
   warningTimer = setTimeout(warnIdle, 1000);
 }
 
 function resetIdle() {
   deadline = Date.now() + active.idle;
-  clearTimeout(lockTimer);
+  clearTimeout(endTimer);
   clearTimeout(warningTimer);
   if ($("privacy").classList.contains("expiring")) {
     $("privacy").classList.remove("expiring");
-    $("idleLabel").textContent = idleSpan() + " idle lock";
+    $("idleLabel").textContent = idleSpan() + " idle sign-out";
   }
-  lockTimer = setTimeout(() => lock(), active.idle);
+  endTimer = setTimeout(() => signOut("Session expired"), active.idle);
   warningTimer = setTimeout(warnIdle, active.idle - 20000);
 }
 
 function expired() {
-  if (active && Date.now() >= deadline) lock();
+  if (active && Date.now() >= deadline) signOut("Session expired");
   return !active;
 }
 
@@ -182,7 +187,7 @@ export async function request(path, body, signal, limit = AbortSignal.timeout(25
     hooks.timing(Math.round(performance.now() - started));
   }
   if (res.status === 401) {
-    lock(false, false);
+    end("Session expired");
     throw cancelled();
   }
   if (!res.ok) {
@@ -262,7 +267,7 @@ async function stream(device) {
     const signal = AbortSignal.any([device.controller.signal, attempt.signal]);
     const res = await call("events", device.token, undefined, signal);
     if (device !== active) return;
-    if (res.status === 401) { lock(false, false); return; }
+    if (res.status === 401) { end("Session expired"); return; }
     if (!res.ok || !res.headers.get("content-type")?.startsWith("text/event-stream")) throw new Error();
     const reader = res.body.getReader();
     const decoder = new TextDecoder();
@@ -318,34 +323,22 @@ async function follow(device) {
 
 export function connect(callbacks) {
   hooks = callbacks;
-  const open = () => {
-    if (ticket) pair();
-    else gate("Private link needed", "Open the link or scan the QR code shown by /rc in your terminal.");
-  };
   for (const ev of ["pointerdown", "keydown", "input", "wheel", "touchmove"]) {
     document.addEventListener(ev, interaction, { capture: true, passive: true });
   }
-  document.addEventListener("visibilitychange", expired);
-  window.addEventListener("pageshow", expired);
-  window.addEventListener("pagehide", () => { if (active) lock(true); });
-  window.addEventListener("hashchange", () => {
-    if (active) lock(true);
-    else {
-      // Replacing a link also invalidates a pending pairing response, even
-      // if the replacement fragment is empty or malformed.
-      ++generation;
-      unlock = "";
-    }
-    ticket = readLink();
-    open();
+  // A page brought back from the background may have a session again, from
+  // another tab. A code half typed stays as it is.
+  document.addEventListener("visibilitychange", () => {
+    if (expired() && document.visibilityState === "visible" && kept.get("session")) enter();
   });
-  $("lockNow").onclick = () => lock();
-  $("disconnect").onclick = () => lock(true);
-  $("retry").onclick = () => pair();
+  window.addEventListener("pageshow", e => { if (expired() && e.persisted) enter(); });
+  window.addEventListener("pagehide", () => { if (active) leave(); });
+  $("signOut").onclick = () => signOut();
+  $("retry").onclick = () => enter();
   $("code").oninput = e => { e.target.value = e.target.value.replace(/\D/g, "").slice(0, 6); };
   $("pairForm").onsubmit = e => {
     e.preventDefault();
-    if (!$("unlock").disabled) pair($("code").value);
+    if (!$("unlock").disabled) enter($("code").value);
   };
-  open();
+  enter();
 }

@@ -141,7 +141,7 @@ func (m *Manager) SetRCListen(interfaces []string, port int) error {
 	return m.change(func(cfg *config.Config) { cfg.RC.Listen, cfg.RC.Port = interfaces, port })
 }
 
-// SetRCURL keeps the user's own HTTPS address for pairing links, already
+// SetRCURL keeps the user's own HTTPS address for the page, already
 // checked (config.RemoteOrigin); "" forgets it.
 func (m *Manager) SetRCURL(origin string) error {
 	return m.change(func(cfg *config.Config) { cfg.RC.PublicURL = origin })

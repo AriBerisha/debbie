@@ -95,7 +95,7 @@
     <use href="#eddy" y="48" fill="url(#tide)"/>
   </svg>
 
-  <noscript>Enable JavaScript to open your private pairing link.</noscript>
+  <noscript>Enable JavaScript to open Debbie.</noscript>
   <main id="gate" class="gate" hidden>
     <section>
       <span class="brand" role="img" aria-label="Debbie"></span>
@@ -106,7 +106,7 @@
         <form id="pairForm" hidden>
           <label for="code" class="sr">Six-digit authenticator code</label>
           <input name="code" id="code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" placeholder="000000" required>
-          <button class="primary" id="unlock">Unlock</button>
+          <button class="primary" id="unlock">Sign in</button>
         </form>
         <p id="gateError" role="alert" hidden></p>
         <button type="button" id="retry" class="quiet" hidden>Try again</button>
@@ -146,9 +146,8 @@
           <div><svg class="icon"><use href="#console"/></svg><span id="transportMode"></span></div>
           <small id="transportDetail"></small>
         </div>
-        <button id="lockNow"><svg class="icon"><use href="#lock"/></svg>Lock now</button>
-        <button id="disconnect"><svg class="icon"><use href="#exit"/></svg>Disconnect</button>
-        <small id="idleInfo">Locks when left idle</small>
+        <button id="signOut"><svg class="icon"><use href="#exit"/></svg>Sign out</button>
+        <small id="idleInfo">Signs out when left idle</small>
       </section>
     </header>
 
@@ -216,7 +215,7 @@
             </form>
             <div class="foot">
               <button id="contextToggle" aria-haspopup="dialog" aria-controls="tuning" title="Context &amp; effort"><i aria-hidden="true"></i><span id="usage"></span><svg class="icon"><use href="#angle"/></svg></button>
-              <span id="privacy"><svg class="icon"><use href="#lock"/></svg><span id="idleLabel">Idle lock</span></span>
+              <span id="privacy"><svg class="icon"><use href="#lock"/></svg><span id="idleLabel">Idle sign-out</span></span>
             </div>
           </div>
         </div>

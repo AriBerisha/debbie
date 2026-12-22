@@ -49,13 +49,13 @@ func (f *fullscreen) publishRemote() {
 		f.stopRemote()
 		f.flash("remote listener stopped")
 		return
-	case st.Paired != r.status.Paired:
-		if st.Paired {
-			f.flash("remote browser paired")
+	case st.SignedIn != r.status.SignedIn:
+		if st.SignedIn {
+			f.flash("browser signed in")
 		} else {
 			// Keep the actual conversations running but drop the copies
 			// prepared for the browser. Rebuild from the latest transcript
-			// and assign fresh approval IDs on the next pairing.
+			// and assign fresh approval IDs at the next sign-in.
 			r.server.Publish(remote.State{}, nil, nil)
 			for _, session := range r.group.sessions {
 				view := session.rc
@@ -67,7 +67,7 @@ func (f *fullscreen) publishRemote() {
 		}
 	}
 	r.status = st
-	if !st.Paired {
+	if !st.SignedIn {
 		return
 	}
 	server := r.server
